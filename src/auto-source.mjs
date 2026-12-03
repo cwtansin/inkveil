@@ -76,7 +76,7 @@ function inPagination(node){
 function linksIn(document, selector){
   return selectAll(selector,document).filter(node=>node.attribs?.href && !node.attribs.href.startsWith('#'));
 }
-export function automaticCatalogue(raw,url,resolve){
+export function automaticCatalogue(raw,url,resolve,{fanqie=false}={}){
   const document=parseDocument(raw);
   const structured=structures(document);
   const book=structured.find(node=>kinds(node).some(type=>['Book','Novel','CreativeWorkSeries'].includes(type)));
@@ -95,8 +95,10 @@ export function automaticCatalogue(raw,url,resolve){
     if(!previous || (!previous.ordinal&&number))links.set(target,{url:target,key:target,title:label,ordinal:number});
   };
   const anchors=linksIn(document,'a[href]');
-  const directoryAnchors=new Set(linksIn(document,chapterRegions.split(',').map(region=>region+' a[href]').join(',')));
-  for(const node of anchors){
+  const fanqieDirectory=fanqie?linksIn(document,'.page-directory-content .chapter-item a[href*="/reader/"]'):[];
+  const directoryAnchors=new Set(fanqieDirectory.length?fanqieDirectory:
+    linksIn(document,chapterRegions.split(',').map(region=>region+' a[href]').join(',')));
+  for(const node of fanqieDirectory.length?fanqieDirectory:anchors){
     const label=cleanText(node);
     const known=directoryAnchors.has(node);
     const numericLabel=/^\d+$/.test(label);

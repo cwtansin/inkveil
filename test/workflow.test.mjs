@@ -3,10 +3,12 @@ import { test } from 'node:test';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { start } from '../src/node.mjs';
-import { tick } from '../src/jobs.mjs';
+import { repairFanqieDraftOrder, tick } from '../src/jobs.mjs';
 import { checkTranslation } from '../src/translate.mjs';
-import { extractChapter, language } from '../src/sources.mjs';
+import { catalogue, extractChapter, language } from '../src/sources.mjs';
 import { htmlChapter } from '../src/auto-source.mjs';
+import { database } from '../src/db.mjs';
+import { sqlite } from '../src/sqlite.mjs';
 
 const origin=t=>new Promise(resolve=>{
   const server=createServer(t);
@@ -222,6 +224,38 @@ test('resumes a saved non-English novel and publishes an English chapter pasted 
   ok(await editor('/api/admin/chapter/publish',{chapter:chapter.id,version:draft.id}));
   assert.match(ok(await editor('/novel/'+imported.slug+'/chapter/1')),/The bell rang through the fog/);
   assert.equal((await app.db.first('SELECT status FROM jobs WHERE chapter_id=?',chapter.id)).status,'done');
+});
+test('uses the Fanqie directory order and repairs untouched saved chapter positions by URL',async t=>{
+  const origin='https://fanqienovel.com';
+  const url=origin+'/page/1000';
+  const titles=['第1章 清晨','第2章 来信','第2章 回声','第3章 归来'];
+  const links=titles.map((title,i)=>`<div class="chapter-item"><a href="/reader/${1001+i}">${title}</a></div>`).join('');
+  const html=`<html lang="zh"><h1>雾中的钟声</h1><div class="info-last"><a href="/reader/1004">${titles[3]}</a></div>
+    <div class="page-directory-content">${links}</div></html>`;
+  const env={RUNTIME:'worker',sourceFetch:async()=>new Response(html)};
+  const binding=sqlite(':memory:');
+  t.after(()=>binding.close());
+  const db=database(binding);
+  await db.run("INSERT INTO sources(id,origin,adapter,config,name,rights) VALUES ('fanqie',?,'auto','{}','Fanqie','')",origin);
+  const source=await db.first("SELECT * FROM sources WHERE id='fanqie'");
+  const fresh=await catalogue(env,source,url);
+  assert.deepEqual(fresh.chapters.map(ch=>ch.title),titles);
+  await db.run(`INSERT INTO novels(id,slug,title,author,summary,language,rights,created,updated,source_id,source_url,sync_state)
+    VALUES ('book','book','Test','','','zh','',0,0,'fanqie',?,?)`,url,fresh.issues.join(' '));
+  for(const [i,ordinal] of [3,2,1,4].entries()){
+    const {title,key,url}=fresh.chapters[i];
+    await db.run("INSERT INTO chapters(id,novel_id,ordinal,title,source_title,source_key,source_url) VALUES (?,'book',?,?,?,?,?)",
+      'chapter-'+(i+1),ordinal,title,title,key,url);
+  }
+  const novel=await db.first("SELECT * FROM novels WHERE id='book'");
+  const positions=async()=> (await db.all('SELECT id FROM chapters ORDER BY ordinal')).map(ch=>ch.id);
+  await db.run("UPDATE chapters SET source_text='{}' WHERE id='chapter-2'");
+  assert.equal((await repairFanqieDraftOrder(db,env,novel)).id,'chapter-1');
+  assert.deepEqual(await positions(),['chapter-3','chapter-2','chapter-1','chapter-4']);
+  await db.run("UPDATE chapters SET source_text=NULL WHERE id='chapter-2'");
+  assert.equal(await repairFanqieDraftOrder(db,env,novel),null);
+  assert.deepEqual(await positions(),['chapter-1','chapter-2','chapter-3','chapter-4']);
+  assert.equal(await repairFanqieDraftOrder(db,env,novel),null);
 });
 test('real OpenAI-compatible model translates an authorised foreign-language novel end to end',
   {skip:!process.env.TEST_REAL_TRANSLATION_URL},async t=>{

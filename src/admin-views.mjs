@@ -89,7 +89,8 @@ function catalogueView(ctx,data){
     <p>${chapters} chapter links · ${published} published${failed?' · '+failed+' need attention':''}</p>
     ${data.fanqie?message('Some Fanqie chapters use an encoded font or require access on Fanqie. You can add readable original text or an English translation on each chapter page.') : ''}
     ${!data.translationReady&&n.language!=='en'?message('Connect an AI provider to translate automatically, or add an English translation to publish a chapter.')+translationSetup():''}
-    <div class="button-row">${data.next?primaryLink('Open chapter '+data.next.ordinal,href('chapters','chapter',data.next.id)):''}
+    <div class="button-row">${data.fanqieStart?primaryLink('Open Fanqie chapter 1',href('chapters','chapter',data.fanqieStart.id)):
+      data.next?primaryLink('Open chapter '+data.next.ordinal,href('chapters','chapter',data.next.id)):''}
     ${published&&!n.hidden?link('Open novel in reader','/novel/'+encodeURIComponent(n.slug)):''}</div></section>
     <section class="content-section">${heading('Chapter directory')}
     ${table(['Chapter','Title','State','Published'],data.chapters.slice(0,50).map(ch=>tr([ch.ordinal,link(ch.title,href('chapters','chapter',ch.id)),

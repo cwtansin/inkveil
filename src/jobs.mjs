@@ -1,6 +1,6 @@
 import { AppError, now, id, parse, truth, clamp, s, slugify, digest } from './core.mjs';
 import { settings, event } from './db.mjs';
-import { catalogue, extractChapter } from './sources.mjs';
+import { catalogue, extractChapter, isFanqie } from './sources.mjs';
 import { translate, translationConnection } from './translate.mjs';
 
 const leaseMs=240000;
@@ -44,6 +44,41 @@ export async function queueSync(db,novelId,time=now(),priority=0) {
     ON CONFLICT(novel_id) WHERE kind='sync' DO UPDATE SET status='queued',ready=excluded.ready,
     attempts=0,priority=excluded.priority,error=NULL,updated=excluded.updated
     WHERE jobs.status IN ('done','failed','cancelled')`,'sync:'+novelId,novelId,priority,time,time,time);
+}
+const fanqieChapterOne=title=>/^第\s*(?:1|一)\s*[章节節話话回]/u.test(title.normalize('NFKC').trim());
+export async function repairFanqieDraftOrder(db,env,novel) {
+  if(!isFanqie(novel.source_url)||!novel.sync_state?.includes('Some chapter numbers were assigned from directory order.'))return null;
+  const first=await db.first('SELECT id,source_title FROM chapters WHERE novel_id=? AND ordinal=1',novel.id);
+  if(!first||fanqieChapterOne(first.source_title))return null;
+  const saved=await db.all('SELECT id,ordinal,source_title,source_url FROM chapters WHERE novel_id=? ORDER BY ordinal',novel.id);
+  const starts=saved.filter(ch=>fanqieChapterOne(ch.source_title));
+  if(starts.length!==1)return null;
+  const chapterOne=starts[0];
+  const untouched=`NOT EXISTS(SELECT 1 FROM chapters sc LEFT JOIN versions v ON v.chapter_id=sc.id
+    WHERE sc.novel_id=? AND (sc.source_text IS NOT NULL OR sc.published_version IS NOT NULL OR v.id IS NOT NULL))
+    AND NOT EXISTS(SELECT 1 FROM jobs WHERE novel_id=? AND status='running')`;
+  if(!await db.first('SELECT 1 WHERE '+untouched,novel.id,novel.id))return chapterOne;
+  const source=await db.first("SELECT * FROM sources WHERE id=? AND enabled=1 AND adapter='auto'",novel.source_id);
+  if(!source)return chapterOne;
+  let data;
+  try{data=await catalogue(env,source,novel.source_url);}
+  catch(error){if(error instanceof AppError)return chapterOne;throw error;}
+  const byUrl=new Map(saved.map(ch=>[ch.source_url,ch]));
+  const ordered=data.chapters.slice(0,saved.length);
+  if(ordered[0].url!==chapterOne.source_url||ordered.length!==saved.length||ordered.some(ch=>!byUrl.has(ch.url)))return chapterOne;
+  const order=JSON.stringify(ordered.map(ch=>[byUrl.get(ch.url).id,ch.ordinal]));
+  // Chapter entry points cap ordinals at ten million. Shift out of that range before assigning final positions.
+  const offset=10000000;
+  const [shifted]=await db.batch([
+    [`UPDATE chapters SET ordinal=ordinal+? WHERE novel_id=? AND ${untouched}
+      AND (SELECT COUNT(*) FROM chapters WHERE novel_id=?)=?
+      AND EXISTS(SELECT 1 FROM chapters WHERE id=? AND ordinal=1)`,
+      offset,novel.id,novel.id,novel.id,novel.id,saved.length,first.id],
+    [`UPDATE chapters AS c SET ordinal=CAST(json_extract(entry.value,'$[1]') AS INTEGER)
+      FROM json_each(?) AS entry WHERE c.id=json_extract(entry.value,'$[0]') AND c.novel_id=? AND c.ordinal>?`,
+      order,novel.id,offset]
+  ]);
+  return shifted.meta.changes?null:chapterOne;
 }
 async function claim(db,chapterId,translationAvailable) {
   const time=now(), token=id();

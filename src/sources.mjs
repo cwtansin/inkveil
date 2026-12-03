@@ -173,7 +173,7 @@ async function discoverCatalogue(env,source,first) {
   const manifest=parse(first.raw);
   if(manifest)return manifest;
   const resolve=(href,url)=>safeChapterLink(href,url,env,source.origin);
-  const novel=automaticCatalogue(first.raw,first.url,resolve);
+  const novel=automaticCatalogue(first.raw,first.url,resolve,{fanqie:isFanqie(first.url)});
   const chapters=new Map(novel.chapters.map(chapter=>[chapter.url,chapter]));
   const visited=new Set([first.url]);
   const issues=[];
@@ -182,7 +182,7 @@ async function discoverCatalogue(env,source,first) {
     visited.add(next);
     try{
       const page=await getSource(env,next,automaticAccept,source.origin);
-      const data=automaticCatalogue(page.raw,page.url,resolve);
+      const data=automaticCatalogue(page.raw,page.url,resolve,{fanqie:isFanqie(page.url)});
       for(const chapter of data.chapters)if(!chapters.has(chapter.url))chapters.set(chapter.url,chapter);
       next=data.nextUrl;
     }catch(error){

@@ -1,7 +1,7 @@
 import { AppError, clamp, digest, id, imageUrl, list, now, parse, requireValue, s, slugify, truth } from './core.mjs';
 import { event, settings, bookShape } from './db.mjs';
 import { blocksOf, isFanqie, language, normalizeSource, previewImport } from './sources.mjs';
-import { publish, confirmImport, queueSync, tick } from './jobs.mjs';
+import { publish, confirmImport, queueSync, repairFanqieDraftOrder, tick } from './jobs.mjs';
 import { providers, checkTranslation, translationConnection } from './translate.mjs';
 import { isSiteOwnerAccount } from './auth.mjs';
 
@@ -294,6 +294,7 @@ export async function adminData(db,env,url,section){
   if(section==='catalogue'){
     const novel=selected?bookShape(await find(db,'novels',selected)):null;
     if(!novel)return {...base,novel,novels:await db.all('SELECT * FROM novels ORDER BY created DESC LIMIT 51 OFFSET ?',offset)};
+    const fanqieStart=await repairFanqieDraftOrder(db,env,novel);
     const [chapters,progress,next,config]=await Promise.all([
       db.all(`SELECT c.*,j.status AS job_status FROM chapters c LEFT JOIN jobs j ON j.chapter_id=c.id
         WHERE c.novel_id=? ORDER BY c.ordinal LIMIT 51 OFFSET ?`,novel.id,offset),
@@ -302,7 +303,8 @@ export async function adminData(db,env,url,section){
       db.first('SELECT id,ordinal FROM chapters WHERE novel_id=? AND published_version IS NULL ORDER BY ordinal LIMIT 1',novel.id),
       settings(db)
     ]);
-    return {...base,novel,chapters,progress,next,fanqie:isFanqie(novel.source_url),translationReady:Boolean(translationConnection(env,config))};
+    return {...base,novel,chapters,progress,next,fanqieStart,fanqie:isFanqie(novel.source_url),
+      translationReady:Boolean(translationConnection(env,config))};
   }
   if(section==='chapters'){
     const ch=await find(db,'chapters',chapter);
