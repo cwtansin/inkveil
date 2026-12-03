@@ -44,7 +44,7 @@ export function layout(ctx,{title,description,content,right='',reader=false,noin
   const safeCanonical=canonical && ctx.base+canonical;
   const ld=structured ? `<script type="application/ld+json">${JSON.stringify(structured).replace(/</g,'\\u003c')}</script>` : '';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>${e(full)}</title><meta name="description" content="${e(description||'Discover, save and read authorised web fiction in English.') }">
+    <title>${e(full)}</title><meta name="description" content="${e(description||'Discover, save and read web fiction in English.') }">
     ${noindex?'<meta name="robots" content="noindex,follow">':''}${safeCanonical?`<link rel="canonical" href="${e(safeCanonical)}">`:''}
     <meta name="theme-color" content="#f8f7f2"><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
     <link rel="preload" href="/assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
@@ -179,7 +179,7 @@ export function novel(ctx,d){
     ${book.aliases.length?`<div><dt>Alternative titles</dt><dd>${e(book.aliases.join(', '))}</dd></div>`:''}
     ${book.tags.length?`<div><dt>Tags</dt><dd>${e(book.tags.join(', '))}</dd></div>`:''}
     <div><dt>Original source</dt><dd>${attribution?`<a class="text-link" href="${e(attribution)}" rel="noopener noreferrer">${e(new URL(attribution).hostname)} ${i('external',14)}</a>`:'Inkveil original'}</dd></div>
-    <div><dt>Rights</dt><dd>${e(book.rights)}</dd></div></dl></section>
+    ${book.rights?`<div><dt>Source notes</dt><dd>${e(book.rights)}</dd></div>`:''}</dl></section>
     <section class="content-section" id="chapters">${sectionHeading('Chapter directory')}
     ${chapterDirectory(book,d.chapters,d.directoryMore,d.directoryPage)}
     </section>${reviewBlock(ctx,d)}
@@ -289,7 +289,7 @@ export function account(ctx,d={}){
 }
 export function rights(ctx){
   return layout(ctx,{title:'Sources and rights',canonical:'/rights',content:pageTitle('Sources and rights','Licensing, attribution and content removal.','ABOUT INKVEIL')+`
-  <div class="form-card"><h2>Authorised fiction</h2><p>Novel pages list the original author and source, along with the recorded rights. Sample works are labelled on their novel and chapter pages.</p></div>
+  <div class="form-card"><h2>Source information</h2><p>Novel pages list the original author and source. Sample works are labelled on their novel and chapter pages.</p></div>
   <form class="form-card form-stack" data-api="/api/reports" data-no-reload><h2>Request content removal</h2><input type="hidden" name="kind" value="rights">
   <label>Contact email<input name="contact" type="email" maxlength="254" required></label><label>Details<textarea name="details" maxlength="2000" required rows="5" placeholder="Include the Inkveil URL, your relationship to the work and the reason for removal."></textarea></label>
   <button class="btn primary">Send request</button></form>`});

@@ -98,7 +98,7 @@ export async function publish(db,chapterId,versionId,job=null) {
     time,chapterId,versionId,time,...params]
   ]);
   const row=await db.first('SELECT published_version FROM chapters WHERE id=?',chapterId);
-  if(row?.published_version!==versionId) throw new AppError('This version could not be published. Check rights and chapter state.',409);
+  if(row?.published_version!==versionId) throw new AppError('This version could not be published. Check the source and chapter state.',409);
 }
 async function translateJob(db,env,job,novel,source) {
   const chapter=await db.first('SELECT * FROM chapters WHERE id=?',job.chapter_id);

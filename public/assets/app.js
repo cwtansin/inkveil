@@ -51,7 +51,7 @@ document.addEventListener('submit',async event=>{
       const p=$('#import-preview');
       $('.preview-title',p).textContent=result.title;
       $('.preview-summary',p).textContent=result.summary;
-      $('.preview-meta',p).textContent=[result.author,result.language,result.source,result.rights,result.chapters.length+' chapters'].join(' · ');
+      $('.preview-meta',p).textContent=[result.author,result.language,result.source,result.rights,result.chapters.length+' chapters'].filter(Boolean).join(' · ');
       $('[name=ticket]',p).value=result.ticket;
       $('[name=title]',p).value=result.title;
       $('.preview-issues',p).textContent=result.issues.join(' ');

@@ -1,6 +1,8 @@
-# Source adapters and rights records
+# Importing novel URLs
 
-Use one source origin per configuration. An operator adds the exact HTTPS origin to `ALLOWED_SOURCE_ORIGINS`. An administrator then records the source's written permission or applicable licence. All chapter fetches are constrained to the registered origin. Access denied, redirects and paywalls must be resolved with the source owner. Register the final canonical URL.
+Paste a public HTTP or HTTPS novel page or chapter directory into **Admin → Import**. Automatic detection uses page metadata, chapter links and common chapter text layouts. It can follow a linked chapter directory and up to eight directory pages per preview. Recognised JSON manifests are detected automatically as well. Inkveil saves the source when a preview succeeds. Source notes are optional.
+
+Choose **Admin → Sources** to change an individual website's adapter, set optional notes, or pause importing from it. Inkveil requests public pages, checks redirects, and keeps chapter and directory requests on the source website. A chapter page must provide its prose in the HTML or JSON response. For a page that loads chapters with JavaScript, use a public chapter directory or a JSON manifest if the source provides one.
 
 ## JSON manifest
 
@@ -62,6 +64,6 @@ Set the adapter to HTML and supply selectors for the catalogue and chapter templ
 }
 ```
 
-HTML pages must expose their directory and content in the server-rendered response. An authorised source with pagination, a separate API or a different identity scheme needs its own module. Register that module in `src/sources.mjs` with `accepts`, `catalogue(raw, url, config)` and `chapter(raw, url, config)`. The shared fetch and normalisation functions continue to enforce origin, size and chapter identity.
+HTML pages must expose their directory and content in the response. For formats with a separate API or unusual identities, add an adapter in `src/sources.mjs` with `accepts`, `catalogue(raw, url, config)` and `chapter(raw, url, config)`. The shared fetch and normalisation functions continue to enforce website, size and chapter identity.
 
-Missing ordinals, duplicate entries and changed identities are surfaced for review. Sync only adds new chapters. If a published source chapter is corrected, use chapter regeneration to create an editable revision. The authorised original is kept for editorial review.
+Missing ordinals, duplicate entries and changed identities are surfaced for review. Sync only adds new chapters. If a published source chapter is corrected, use chapter regeneration to create an editable revision. The original text is kept for editorial review.

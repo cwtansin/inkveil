@@ -2,7 +2,7 @@
 
 ## Verification
 
-Run `npm test` for integration and structural-quality checks. The authorised source fixtures run over HTTP in the test process. The suite exercises source permission checks, HTML extraction, import deduplication, queue execution, automatic publication, following and chapter notification, new release discovery, account access, reading-state synchronisation, moderation reports and sitemap inclusion. The test-only allowlist grants loopback access only when an explicit test runtime is supplied.
+Run `npm test` for integration and structural-quality checks. The source fixtures run over HTTP in the test process. The suite exercises automatic and configured extraction, pagination, safe redirect handling, import deduplication, queue execution, automatic publication, following and chapter notification, new release discovery, account access, reading-state synchronisation, moderation reports and sitemap inclusion. The test-only allowlist grants loopback access only when an explicit test runtime is supplied.
 
 The opt-in model test calls a real OpenAI-compatible server. It sends two short original Spanish paragraphs and checks the requested content and publication. It is a pipeline test. Test complete representative chapters and established terminology across source languages before enabling automatic publication for a new model. Structural checks catch missing blocks and altered formatting. An editor evaluates sentence-level meaning, stylistic fidelity and ambiguous terms.
 

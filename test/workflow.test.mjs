@@ -62,7 +62,7 @@ test('imports authorised HTML, publishes chapters, discovers releases and syncs 
   ok(await editor('/api/admin/source',{origin:fixture.url,name:'Authorised integration fixture',
     adapter:'html',rights:'Original test fiction licensed by its author for this integration run.',enabled:true,
     config:{title:'h1',author:'.author',summary:'.summary',genres:'.genre',chapters:'nav a',content:'main',chapterTitle:'h1'}}));
-  ok(await editor('/api/admin/import/preview',{url:'https://example.org/unknown'}),403);
+  ok(await editor('/api/admin/import/preview',{url:'http://127.0.0.2/unknown'}),403);
   const preview=ok(await editor('/api/admin/import/preview',{url:fixture.url+'/book'}));
   assert.equal(preview.title,'The Lantern Archive');
   assert.equal(preview.chapters.length,1);
@@ -101,6 +101,65 @@ test('imports authorised HTML, publishes chapters, discovers releases and syncs 
   assert.match(ok(await reader('/sitemap.xml')),/the-lantern-archive\/chapter\/2/);
   const csrf=await fetch(app.url+'/api/register',{method:'POST',headers:{origin:'https://example.org','content-type':'application/json'},body:JSON.stringify(account)});
   assert.equal(csrf.status,403);
+});
+test('detects unconfigured HTML and JSON sources and follows a public chapter directory',async t=>{
+  const fixture=await origin((req,res)=>{
+    res.setHeader('content-type','text/html; charset=utf-8');
+    if(req.url==='/start'){
+      res.writeHead(302,{location:'/books/fog'});
+      return res.end();
+    }
+    if(req.url==='/books/fog')return res.end(`<html lang="en"><head>
+      <meta property="og:title" content="The Summer Fog"><meta name="description" content="A lighthouse keeper meets the summer fog.">
+      <script type="application/ld+json">{"@type":"Book","name":"The Summer Fog","author":{"name":"Rowan Test"},"genre":"Fantasy"}</script>
+      </head><body><a href="/books/fog/chapters">All chapters</a></body></html>`);
+    if(req.url==='/books/fog/chapters')return res.end(`<main lang="en"><section class="chapter-list">
+      <a href="/books/fog/read/2">Chapter 2. The bell</a></section>
+      <nav class="pagination"><a href="?page=2" rel="next">Next page</a></nav></main>`);
+    if(req.url==='/books/fog/chapters?page=2')return res.end(`<main><ul class="chapter-list">
+      <li><a href="/books/fog/read/1">Chapter 1: Morning</a></li></ul></main>`);
+    if(req.url?.startsWith('/books/fog/read/'))return res.end(`<html lang="en"><main><h1>The Lighthouse</h1>
+      <article><div itemprop="articleBody"><p>The lighthouse keeper heard a <strong>silver bell</strong> ring in the fog.</p>
+      <nav><p>Unrelated navigation and advertisements are visible here.</p></nav><p>The stairs were wet from the cold sea air.</p></div></article></main></html>`);
+    if(req.url==='/manifest'||req.url==='/manifest/one'){
+      res.setHeader('content-type','application/json');
+      return res.end(JSON.stringify(req.url==='/manifest'
+        ? {title:'The JSON Book',language:'en',chapters:[{ordinal:1,title:'Arrival',url:'/manifest/one'}]}
+        : {title:'Arrival',language:'en',content:'A ferry slid across the bay and disappeared into the morning fog.'}));
+    }
+    if(req.url==='/outside'){
+      res.writeHead(302,{location:'http://127.0.0.2/private'});
+      return res.end();
+    }
+    res.writeHead(401);
+    res.end();
+  });
+  t.after(()=>fixture.server.close());
+  const app=await start({port:0,host:'127.0.0.1',RUNTIME:'test',DATABASE_PATH:':memory:',DEMO_DATA:'0',
+    TEST_SOURCE_ORIGINS:fixture.url,WORKER_ENABLED:'0',ADMIN_EMAIL:admin.email,ADMIN_PASSWORD:admin.password});
+  t.after(()=>app.close());
+  const editor=client(app.url);
+  ok(await editor('/api/login',admin));
+  assert.equal((await app.db.first('SELECT COUNT(*) AS count FROM sources')).count,0);
+  ok(await editor('/api/admin/import/preview',{url:fixture.url+'/outside'}),403);
+  assert.match(ok(await editor('/api/admin/import/preview',{url:fixture.url+'/login-required'}),502).error,/refused access.*401/);
+  const preview=ok(await editor('/api/admin/import/preview',{url:fixture.url+'/start'}));
+  assert.equal(preview.title,'The Summer Fog');
+  assert.equal(preview.author,'Rowan Test');
+  assert.equal(preview.rights,'');
+  assert.deepEqual(preview.chapters.map(chapter=>chapter.ordinal),[1,2]);
+  const book=ok(await editor('/api/admin/import/confirm',{ticket:preview.ticket,autoPublish:true}));
+  assert.equal((await app.db.first('SELECT adapter FROM sources')).adapter,'auto');
+  assert.equal((await app.db.first('SELECT source_url FROM novels WHERE id=?',book.id)).source_url,fixture.url+'/books/fog');
+  ok(await editor('/api/admin/import/preview',{url:fixture.url+'/start'}),409);
+  assert.equal(await tick(app.db,app.env,{maxJobs:2}),2);
+  const chapter=ok(await editor('/novel/'+book.slug+'/chapter/1'));
+  assert.match(chapter,/<strong>silver bell<\/strong>/);
+  assert.doesNotMatch(chapter,/Unrelated navigation/);
+  const json=ok(await editor('/api/admin/import/preview',{url:fixture.url+'/manifest'}));
+  const jsonBook=ok(await editor('/api/admin/import/confirm',{ticket:json.ticket,autoPublish:true}));
+  await tick(app.db,app.env);
+  assert.match(ok(await editor('/novel/'+jsonBook.slug+'/chapter/1')),/A ferry slid/);
 });
 test('structural checks find omitted text, formatting changes and established terminology omissions',()=>{
   const source=[{id:1,kind:'p',text:'Una frase con ⟪i⟫Mara⟪/i⟫.'},{id:2,kind:'break',text:''}];

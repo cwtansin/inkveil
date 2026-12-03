@@ -32,22 +32,20 @@ function events(rows){
 }
 function sources(data){
   const sourceFields=(source={})=>input('Source name','name',source.name,'text','required maxlength="100"')+
-    input('Allowed origin','origin',source.origin,'url','required placeholder="https://books.example"')+
-    select('Adapter','adapter',[['manifest','JSON manifest'],['html','HTML using CSS selectors']],source.adapter||'manifest')+
-    textarea('Licence or written authorisation','rights',source.rights,3,'required maxlength="2000"')+
+    input('Website origin','origin',source.origin,'url','required placeholder="https://books.example"')+
+    select('Adapter','adapter',[['auto','Automatic detection'],['manifest','JSON manifest'],['html','HTML using CSS selectors']],source.adapter||'auto')+
+    textarea('Source notes (optional)','rights',source.rights,3,'maxlength="2000"')+
     textarea('Adapter configuration (JSON)','config',source.config||'{}',5)+
     checkbox('Enable importing and updates','enabled',source.enabled??true)+button('Save source');
-  return `<p class="admin-message">Allowed origins come from the server environment. Use a source only when its licence permits access, English translation and republication.</p>
-    <p class="muted">${data.origins.length?'Configured origins: '+e(data.origins.join(', ')):'Set ALLOWED_SOURCE_ORIGINS in the server environment to enable new sources.'}</p>
+  return `<p class="admin-message">Inkveil saves supported websites automatically when you preview an import. Configure selectors here for a website with a custom chapter layout.</p>
     ${form('source',heading('Add a source')+sourceFields())}
     <section class="content-section">${heading('Configured sources')}
     ${data.sources.map(source=>`<details class="admin-detail"><summary><strong>${e(source.name)}</strong> ${status(source.enabled?'Enabled':'Disabled')} <span>${e(source.health||'Awaiting first check')}</span></summary>
       <p class="muted">${source.checked?'Last checked '+e(when(source.checked)):''}</p>${form('source',sourceFields(source))}</details>`).join('')||message('No sources configured.')}</section>`;
 }
-function importing(data){
-  return `<p class="admin-message">Preview the novel and chapter directory before adding them to the translation queue.</p>
-    ${!data.sources.length?message('Enable an authorised source before importing.')+link('Configure sources',href('sources')):''}
-    ${form('import/preview',input('Original novel URL','url','','url','required placeholder="https://books.example/novel"')+button('Preview import'))}
+function importing(){
+  return `<p class="admin-message">Paste the public novel page or chapter directory URL. Inkveil looks up the title and chapter list for you to review.</p>
+    ${form('import/preview',input('Novel or chapter directory URL','url','','url','required placeholder="https://books.example/novel"')+button('Preview import'))}
     <section id="import-preview" class="form-card" hidden><h2 class="preview-title"></h2><p class="preview-meta muted"></p><p class="preview-summary"></p><p class="preview-issues status-failed"></p>
     <details><summary>Review chapter directory</summary><ol class="preview-chapters"></ol></details>
     ${action('import/confirm',hidden('ticket','')+input('English display title','title','','text','required maxlength="250"')+
@@ -62,7 +60,7 @@ function novelFields(n={}){
     input('Genres, separated by commas','genres',n.genres?.join(', '))+input('Tags, separated by commas','tags',n.tags?.join(', '))+
     input('Cover image URL','cover',n.cover)+
     '<label>Upload a cover<input type="file" accept="image/jpeg,image/png,image/webp" data-cover-upload><small>JPEG, PNG or WebP. Large images are resized before upload.</small></label>'+select('Publication status','status',['Ongoing','Completed','Hiatus'].map(v=>[v,v]),n.status||'Ongoing')+
-    textarea('Rights record','rights',n.rights,3,'required maxlength="2000"')+checkbox('Feature on the homepage','featured',n.featured)+
+    textarea('Source notes (optional)','rights',n.rights,3,'maxlength="2000"')+checkbox('Feature on the homepage','featured',n.featured)+
     checkbox('Hide from the public library','hidden',n.hidden)+
     (n.source_id?checkbox('Check for source updates','autoUpdate',n.auto_update)+checkbox('Publish clean translations automatically','autoPublish',n.auto_publish)+
     input('Check interval (minutes)','pollMinutes',n.poll_minutes,'number','min="5" max="10080"'):'');
@@ -186,7 +184,7 @@ function overview(d){
 export function adminView(ctx,d){
   const title=d.section==='chapters'?'Chapter '+d.ch.ordinal:sections[d.section];
   const body={
-    overview:()=>overview(d),sources:()=>sources(d),import:()=>importing(d),catalogue:()=>catalogueView(ctx,d),chapters:()=>chapterView(d),
+    overview:()=>overview(d),sources:()=>sources(d),import:()=>importing(),catalogue:()=>catalogueView(ctx,d),chapters:()=>chapterView(d),
     jobs:()=>jobsView(ctx,d),glossary:()=>glossaryView(ctx,d),settings:()=>configView(d),moderation:()=>moderation(ctx,d),activity:()=>activity(ctx,d),
     people:()=>table(['Account','Joined','Permissions'],d.users.slice(0,50).map(u=>{
       const owner=isSiteOwnerAccount(u);

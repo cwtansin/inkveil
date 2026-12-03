@@ -5,8 +5,10 @@ import { franc } from 'franc-min';
 import { limit } from './auth.mjs';
 import { database } from './db.mjs';
 import { AppError, clamp, cleanUrl, s, list, parse, now, id, truth, requireValue } from './core.mjs';
+import { automaticCatalogue, htmlChapter } from './auto-source.mjs';
 
 const limitBytes = 2_000_000;
+const automaticAccept = 'text/html, application/xhtml+xml, application/json;q=0.9';
 const codes = { cmn:'zh', jpn:'ja', kor:'ko', eng:'en', spa:'es', fra:'fr', deu:'de', rus:'ru', ita:'it', por:'pt',
   arb:'ar', hin:'hi', vie:'vi', ind:'id', tha:'th', tur:'tr', ukr:'uk', nld:'nl', pol:'pl', heb:'he', zsm:'ms', swe:'sv',
   fin:'fi', dan:'da', nob:'no', pes:'fa' };
@@ -19,32 +21,37 @@ export function language(text, declared = '') {
   return codes[franc(text,{minLength:20, only:Object.keys(codes)})] || 'und';
 }
 export function originAllowed(origin, env) {
-  const allowed=(env.ALLOWED_SOURCE_ORIGINS ?? '').split(',').map(value=>value.trim()).filter(Boolean);
   const local=(env.TEST_SOURCE_ORIGINS ?? '').split(',').map(value=>value.trim()).filter(Boolean);
   const u=new URL(origin);
   if (env.RUNTIME === 'test' && local.includes(origin) && ['localhost','127.0.0.1'].includes(u.hostname)) return true;
-  return u.protocol==='https:' && u.port==='' && u.hostname.includes('.') &&
-    !/^\d|\.(?:localhost|local|internal|test|invalid)$/i.test(u.hostname) && allowed.includes(origin);
+  return ['https:','http:'].includes(u.protocol) && !u.port &&
+    /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(u.hostname) &&
+    !/^\d+(?:\.\d+)+$|\.(?:localhost|local|internal|test|invalid|onion|arpa)$/i.test(u.hostname);
 }
+const siteHost = url => new URL(url).hostname.replace(/^www\./,'');
 export function sourceUrl(value, env, origin) {
   const raw=cleanUrl(value);
   if (!raw) throw new AppError('Enter a valid source URL.');
   const url=new URL(raw);
-  if (!originAllowed(url.origin,env) || (origin && url.origin!==origin)) {
-    throw new AppError('This URL is outside the approved source origin.',403);
+  if(url.hostname.endsWith('.'))url.hostname=url.hostname.slice(0,-1);
+  if (!originAllowed(url.origin,env)) throw new AppError('Enter a public website address using HTTP or HTTPS.',403);
+  if (origin && (siteHost(url)!==siteHost(origin) || (env.RUNTIME==='test' && url.port && url.origin!==origin))) {
+    throw new AppError('This chapter or directory links to a different website.',403);
   }
   url.hash='';
   return url.href;
 }
 const relative = (value, url) => {
+  if(typeof value!=='string'||!value.trim())return '';
   try { return new URL(String(value),url).href; }
   catch { return ''; }
 };
-export async function limitedText(response, max=limitBytes) {
+export async function limitedText(response, max=limitBytes, encoding='utf-8') {
   if (Number(response.headers.get('content-length'))>max) throw new AppError('Source response is too large.');
   const reader=response.body?.getReader();
   if (!reader) return '';
-  const decoder=new TextDecoder();
+  let decoder;
+  try { decoder=new TextDecoder(encoding); } catch { decoder=new TextDecoder(); }
   let total=0, result='';
   while (true) {
     const {done,value}=await reader.read();
@@ -57,34 +64,42 @@ export async function limitedText(response, max=limitBytes) {
     result+=decoder.decode(value,{stream:true});
   }
 }
-export async function getSource(env, source, url, accepts) {
-  const checked=sourceUrl(url,env,source.origin);
-  if(env.DB){
-    try{
-      await limit(database(env.DB),'source:'+source.origin,Math.round(clamp(env.SOURCE_REQUESTS_PER_MINUTE||30,1,240)),1);
-    }catch(error){
-      if(error.status===429)throw new AppError('Source request limit reached. The worker can retry shortly.',429,true);
-      throw error;
+async function getSource(env, url, accepts, origin) {
+  const signal=AbortSignal.timeout(20000);
+  let current=sourceUrl(url,env,origin);
+  for(let redirects=0;redirects<=5;redirects++){
+    if(env.DB){
+      try{
+        await limit(database(env.DB),'source:'+new URL(current).origin,Math.round(clamp(env.SOURCE_REQUESTS_PER_MINUTE||30,1,240)),1);
+      }catch(error){
+        if(error.status===429)throw new AppError('Source request limit reached. The worker can retry shortly.',429,true);
+        throw error;
+      }
     }
+    let response;
+    try {
+      response=await (env.sourceFetch||fetch)(current,{
+        headers:{Accept:accepts,'User-Agent':'InkveilLibrary/1.0'},redirect:'manual',signal
+      });
+    }catch { throw new AppError('Inkveil could not connect to the source website.',502,true); }
+    if([301,302,303,307,308].includes(response.status)){
+      await response.body?.cancel();
+      const location=relative(response.headers.get('location'),current);
+      if(!location)throw new AppError('The source redirected without a destination.',502);
+      current=sourceUrl(location,env,origin);
+      continue;
+    }
+    if(!response.ok){
+      await response.body?.cancel();
+      const message=[401,403,451].includes(response.status)
+        ? 'The source website refused access (HTTP '+response.status+').' : 'Source returned HTTP '+response.status+'.';
+      throw new AppError(message,502,response.status===429||response.status>=500);
+    }
+    const type=response.headers.get('content-type')||'';
+    const encoding=type.match(/charset\s*=\s*["']?([\w.-]+)/i)?.[1];
+    return {url:current,raw:await limitedText(response,limitBytes,encoding)};
   }
-  let response;
-  try {
-    response=await (env.sourceFetch || fetch)(checked,{
-      headers:{ Accept:accepts, 'User-Agent':'InkveilLibrary/1.0' },
-      redirect:'manual',signal:AbortSignal.timeout(15000)
-    });
-  } catch { throw new AppError('Source connection failed.',502,true); }
-  if (!response.ok) throw new AppError('Source returned HTTP '+response.status+'.',502,response.status===429 || response.status>=500);
-  return limitedText(response);
-}
-function nodeText(node) {
-  if (!node || ['script','style','template','noscript','iframe'].includes(node.name)) return '';
-  if(node.type==='text') return node.data;
-  if(node.name==='br') return '\n';
-  const content=(node.children ?? []).map(nodeText).join('');
-  if (['em','i'].includes(node.name) && content.trim()) return '⟪i⟫'+content+'⟪/i⟫';
-  if (['strong','b'].includes(node.name) && content.trim()) return '⟪b⟫'+content+'⟪/b⟫';
-  return content;
+  throw new AppError('The source redirected too many times.',502);
 }
 function blocksOf(raw) {
   const provided = Array.isArray(raw) ? raw : String(raw ?? '').split(/\r?\n\s*\r?\n/);
@@ -116,24 +131,8 @@ function htmlCatalogue(raw, url, config) {
     }))
   };
 }
-function htmlChapter(raw, config) {
-  const document=parseDocument(raw);
-  const main=selectOne(config.content,document);
-  if (!main) throw new AppError('The chapter content selector found no text.',422);
-  const nodes=selectAll('p, blockquote, hr, h2, h3',main).filter(node=>{
-    for(let parent=node.parent;parent && parent!==main;parent=parent.parent){
-      if(['p','blockquote','h2','h3'].includes(parent.name))return false;
-    }
-    return true;
-  });
-  return {
-    title:config.chapterTitle ? textContent(selectOne(config.chapterTitle,document) || []) : '',
-    language:selectOne('html',document)?.attribs?.lang,
-    blocks:nodes.length ? nodes.map(node=>({kind:{blockquote:'quote',hr:'break',h2:'heading',h3:'heading'}[node.name] || 'p',text:nodeText(node)})) : nodeText(main)
-  };
-}
-
 const adapters = {
+  auto:{accepts:automaticAccept,chapter:raw=>parse(raw)||htmlChapter(raw)},
   manifest: {
     accepts:'application/json',
     catalogue:raw=>parse(raw),
@@ -149,7 +148,7 @@ export function normalizeSource(input, env) {
   const url=new URL(sourceUrl(input.origin,env));
   if(url.pathname!=='/' || url.search) throw new AppError('Use only the source origin, such as https://books.example.');
   const adapter= requireValue(Object.hasOwn(adapters,input.adapter) && input.adapter,'Choose a supported adapter.');
-  const rights= requireValue(s(input.rights,2000),'Record the licence or written permission.');
+  const rights=s(input.rights,2000);
   const name= requireValue(s(input.name,100),'Enter a source name.');
   const config= typeof input.config==='object' && input.config ? input.config : parse(String(input.config||'{}'));
   if(!config || Array.isArray(config) || JSON.stringify(config).length>10000) throw new AppError('Enter a JSON configuration object.');
@@ -159,21 +158,61 @@ export function normalizeSource(input, env) {
   }
   return { origin:url.origin, adapter, rights, name, config:JSON.stringify(config), enabled:Number(truth(input.enabled)) };
 }
-export async function catalogue(env,source,url) {
-  const adapter=adapters[source.adapter];
-  const raw=await getSource(env,source,url,adapter.accepts);
-  const data=adapter.catalogue(raw,url,parse(source.config,{}));
-  if (!data || !Array.isArray(data.chapters) || !data.chapters.length || data.chapters.length>10000) {
-    throw new AppError('The source did not return a usable chapter directory.',422);
+function safeChapterLink(value,url,env,origin) {
+  try { return sourceUrl(relative(value,url),env,origin); } catch { return ''; }
+}
+async function discoverCatalogue(env,source,first) {
+  const manifest=parse(first.raw);
+  if(manifest)return manifest;
+  const resolve=(href,url)=>safeChapterLink(href,url,env,source.origin);
+  const novel=automaticCatalogue(first.raw,first.url,resolve);
+  const chapters=new Map(novel.chapters.map(chapter=>[chapter.url,chapter]));
+  const visited=new Set([first.url]);
+  const issues=[];
+  let next=novel.nextUrl||novel.directoryUrl;
+  while(next&&!visited.has(next)&&visited.size<8&&chapters.size<10000){
+    visited.add(next);
+    try{
+      const page=await getSource(env,next,automaticAccept,source.origin);
+      const data=automaticCatalogue(page.raw,page.url,resolve);
+      for(const chapter of data.chapters)if(!chapters.has(chapter.url))chapters.set(chapter.url,chapter);
+      next=data.nextUrl;
+    }catch(error){
+      if(!chapters.size)throw error;
+      issues.push('Part of the chapter directory could not be loaded: '+error.message);
+      next='';
+    }
   }
-  const seenKeys=new Set(), seenOrdinals=new Set(), seenUrls=new Set(), issues=[];
+  if(next&&!visited.has(next))issues.push('The directory has more pages than this preview could load.');
+  const ordered=[...chapters.values()];
+  const numbered=ordered.map(chapter=>chapter.ordinal).filter(number=>Number.isSafeInteger(number)&&number>0);
+  if(numbered.length<ordered.length||new Set(numbered).size<numbered.length){
+    if(numbered.length>1&&numbered[0]>numbered.at(-1))ordered.reverse();
+    ordered.forEach((chapter,index)=>{chapter.ordinal=index+1;});
+    if(ordered.length)issues.push('Some chapter numbers were assigned from directory order.');
+  }
+  return {...novel,chapters:ordered,issues};
+}
+export async function catalogue(env,source,url,first=null) {
+  const adapter=adapters[source.adapter];
+  const page=first||await getSource(env,url,adapter.accepts,source.origin);
+  const data=source.adapter==='auto' ? await discoverCatalogue(env,source,page)
+    : adapter.catalogue(page.raw,page.url,parse(source.config,{}));
+  if (!data || !Array.isArray(data.chapters) || !data.chapters.length || data.chapters.length>10000) {
+    throw new AppError('No chapter links were found. Try the novel page or its chapter directory URL.',422);
+  }
+  const seenKeys=new Set(), seenOrdinals=new Set(), seenUrls=new Set(), issues=[...(Array.isArray(data.issues)?data.issues:[])];
   const chapters=[];
   for(const ch of data.chapters) {
     if(!ch || !ch.url || !Number.isSafeInteger(Number(ch.ordinal)) || Number(ch.ordinal)<1 || Number(ch.ordinal)>10000000) {
       issues.push('An entry has a missing URL or invalid chapter number.');
       continue;
     }
-    const chapterUrl=sourceUrl(relative(ch.url,url),env,source.origin);
+    const chapterUrl=safeChapterLink(ch.url,page.url,env,source.origin);
+    if(!chapterUrl){
+      issues.push('An entry does not point to a chapter on this site.');
+      continue;
+    }
     const key=s(ch.key || chapterUrl,1000), ordinal=Number(ch.ordinal);
     if(seenKeys.has(key) || seenOrdinals.has(ordinal) || seenUrls.has(chapterUrl)){
       issues.push('Duplicate chapter entry at '+ordinal+'.');
@@ -190,7 +229,7 @@ export async function catalogue(env,source,url) {
   const title=requireValue(s(data.title,250),'The source returned no novel title.');
   return {
     title, original:s(data.original,250), aliases:list(data.aliases), author:s(data.author,180) || 'Unknown author',
-    summary:s(data.summary,8000), cover:data.cover ? cleanUrl(relative(data.cover,url)) : '',
+    summary:s(data.summary,8000), cover:data.cover ? cleanUrl(relative(data.cover,page.url)) : '',
     language:language([data.original,data.summary,title].filter(Boolean).join(' '),data.language),
     genres:list(data.genres), tags:list(data.tags), status:/complet|finish|完结|完結/i.test(s(data.status)) ? 'Completed' : /hiatus|pause/i.test(s(data.status)) ? 'Hiatus' : 'Ongoing',
     issues:[...new Set(issues)].slice(0,100), chapters
@@ -198,28 +237,39 @@ export async function catalogue(env,source,url) {
 }
 export async function extractChapter(env,source,chapter,novel) {
   const adapter=adapters[source.adapter];
-  const raw=await getSource(env,source,chapter.source_url,adapter.accepts);
-  const result=adapter.chapter(raw,chapter.source_url,parse(source.config,{}));
-  if (!result) throw new AppError('The chapter response could not be parsed.',422);
+  const page=await getSource(env,chapter.source_url,adapter.accepts,source.origin);
+  const result=adapter.chapter(page.raw,page.url,parse(source.config,{}));
+  if (!result) throw new AppError('Inkveil could not find readable chapter text on the source page.',422);
   const blocks=blocksOf(result.blocks || result.content);
   const text=blocks.map(block=>block.text).join('\n');
   const detected=language(text,result.language);
   return { title:s(result.title,250) || chapter.source_title, blocks, language:detected==='und' ? novel.language : detected };
 }
 export async function previewImport(db,env,user,input) {
-  const url=sourceUrl(input.url,env);
-  const source=await db.first('SELECT * FROM sources WHERE origin=? AND enabled=1',new URL(url).origin);
-  if(!source) throw new AppError('Enable this authorised source in Sources before importing.',403);
-  const existing=await db.first('SELECT slug FROM novels WHERE source_url=?',url);
+  const entered=sourceUrl(input.url,env);
+  let source=await db.first('SELECT * FROM sources WHERE origin=?',new URL(entered).origin);
+  if(source&&!source.enabled)throw new AppError('This source is disabled in Sources.',403);
+  const first=await getSource(env,entered,source?adapters[source.adapter].accepts:automaticAccept,source?.origin);
+  const url=first.url;
+  if(!source)source=await db.first('SELECT * FROM sources WHERE origin=?',new URL(url).origin);
+  if(source&&!source.enabled)throw new AppError('This source is disabled in Sources.',403);
+  const existing=await db.first('SELECT slug FROM novels WHERE source_url IN (?,?)',entered,url);
   if(existing) throw new AppError('This novel is already in the catalogue.',409);
+  const autoSource={origin:new URL(url).origin,name:new URL(url).hostname,adapter:'auto',config:'{}',rights:''};
   let data;
   try{
-    data=await catalogue(env,source,url);
-    await db.run('UPDATE sources SET checked=?,health=? WHERE id=?',now(),'OK',source.id);
+    data=await catalogue(env,source||autoSource,url,first);
   }catch(error){
-    await db.run('UPDATE sources SET checked=?,health=? WHERE id=?',now(),error instanceof AppError?error.message:'Source extraction failed.',source.id);
+    if(source)await db.run('UPDATE sources SET checked=?,health=? WHERE id=?',now(),error instanceof AppError?error.message:'Source extraction failed.',source.id);
     throw error;
   }
+  if(!source){
+    await db.run(`INSERT INTO sources(id,origin,adapter,config,name,rights) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(origin) DO NOTHING`,id(),autoSource.origin,autoSource.adapter,autoSource.config,autoSource.name,autoSource.rights);
+    source=await db.first('SELECT * FROM sources WHERE origin=?',autoSource.origin);
+  }
+  if(!source?.enabled)throw new AppError('This source is disabled in Sources.',403);
+  await db.run('UPDATE sources SET checked=?,health=? WHERE id=?',now(),'OK',source.id);
   const ticket=id();
   await db.run('INSERT INTO previews VALUES (?,?,?,?,?,?)',ticket,user.id,source.id,url,JSON.stringify(data),now()+15*60000);
   return {ticket, source:source.name, rights:source.rights, ...data};

@@ -4,7 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lookup } from 'node:dns';
-import { Agent } from 'undici';
+import { EnvHttpProxyAgent, fetch as dispatcherFetch } from 'undici';
 import ipaddr from 'ipaddr.js';
 import { sqlite, snapshot } from './sqlite.mjs';
 import { database, event } from './db.mjs';
@@ -16,7 +16,7 @@ import { clamp } from './core.mjs';
 
 const publicFolder=fileURLToPath(new URL('../public/assets/',import.meta.url));
 const assetType={css:'text/css',js:'text/javascript',webp:'image/webp',woff2:'font/woff2',svg:'image/svg+xml',zip:'application/zip'};
-const pinned=new Agent({connect:{lookup(host,options,callback){
+function lookupPublic(host,options,callback){
   lookup(host,{...options,all:true},(error,addresses)=>{
     if(error) return callback(error);
     const publicAddresses=addresses.filter(({address})=>{
@@ -26,10 +26,16 @@ const pinned=new Agent({connect:{lookup(host,options,callback){
     if(options.all)return callback(null,publicAddresses);
     return callback(null,publicAddresses[0].address,publicAddresses[0].family);
   });
-}}});
-function sourceFetch(url,opts,env){
-  if(env.RUNTIME==='test' && ['localhost','127.0.0.1'].includes(new URL(url).hostname))return fetch(url,opts);
-  return fetch(url,{...opts,dispatcher:pinned});
+}
+const sourceDispatcher=new EnvHttpProxyAgent({connect:{lookup:lookupPublic}});
+const usesProxy=Boolean(process.env.HTTPS_PROXY||process.env.https_proxy||process.env.HTTP_PROXY||process.env.http_proxy);
+async function sourceFetch(url,opts,env){
+  const {hostname}=new URL(url);
+  if(env.RUNTIME==='test' && ['localhost','127.0.0.1'].includes(hostname))return fetch(url,opts);
+  // Direct connections pin a public DNS result. Check the target before
+  // forwarding it through a deployment's configured outbound proxy, too.
+  if(usesProxy)await new Promise((resolve,reject)=>lookupPublic(hostname,{all:true},error=>error?reject(error):resolve()));
+  return dispatcherFetch(url,{...opts,dispatcher:sourceDispatcher});
 }
 function originFor(request,env){
   if(env.PUBLIC_URL)return new URL(env.PUBLIC_URL).origin;

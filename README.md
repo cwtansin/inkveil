@@ -1,6 +1,6 @@
 # Inkveil
 
-Inkveil is an English-language web-fiction library and publishing workspace. It imports from authorised sources, translates foreign-language chapters through an OpenAI-compatible model, and publishes through a versioned editorial workflow. The original sample catalogue works locally without paid services.
+Inkveil is an English-language web-fiction library and publishing workspace. It imports public novel pages and chapter directories, translates foreign-language chapters through an OpenAI-compatible model, and publishes through a versioned editorial workflow. The original sample catalogue works locally without paid services.
 
 ## Quick start
 
@@ -21,11 +21,10 @@ For an empty production catalogue, set `DEMO_DATA=0` before starting a new datab
 
 ## Import a novel
 
-1. Obtain permission for automated retrieval, English translation and republication. Add the exact HTTPS origin to `ALLOWED_SOURCE_ORIGINS` and restart.
-2. Under **Admin → Sources**, add the origin, document the licence or permission, and choose JSON manifest or HTML selectors. See [source adapters](docs/SOURCES.md).
-3. Under **Import**, paste the canonical novel URL, preview the metadata and chapter directory, and confirm the English title and publication policy.
-4. The queue picks up chapters automatically. A clean result can be published automatically if enabled. Otherwise, open a chapter under **Catalogue**, review the source and version, then publish or schedule the approved version.
-5. While source checks are enabled, new chapter entries are discovered on the selected interval. Followers receive an in-app notification when a chapter first publishes.
+1. Under **Admin → Import**, paste the novel page or its chapter directory URL and select **Preview import**. Inkveil tries to detect the public HTML or JSON format and saves the source automatically.
+2. Review the metadata and chapter list, then confirm the English title and publication policy. **Sources** offers custom selectors for unusual page layouts. [Source adapters](docs/SOURCES.md)
+3. The queue picks up chapters automatically. Choose automatic publication for clean results or review each source and version under **Catalogue** before publishing.
+4. While source checks are enabled, new chapter entries are discovered on the selected interval. Followers receive an in-app notification when a chapter first publishes.
 
 ## Translation setup
 

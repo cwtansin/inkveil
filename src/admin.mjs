@@ -16,7 +16,7 @@ const metadata=input=>({
   author:requiredText(input.author,'Author',180), summary:s(input.summary,8000), language:s(input.language,8)||'und',
   genres:JSON.stringify(list(input.genres)), tags:JSON.stringify(list(input.tags)),
   status:['Ongoing','Completed','Hiatus'].includes(input.status)?input.status:'Ongoing',cover:imageUrl(input.cover)||'',
-  rights:requiredText(input.rights,'Rights record',2000),featured:Number(truth(input.featured)),hidden:Number(truth(input.hidden)),
+  rights:s(input.rights,2000),featured:Number(truth(input.featured)),hidden:Number(truth(input.hidden)),
   autoUpdate:Number(truth(input.autoUpdate)),autoPublish:Number(truth(input.autoPublish)),
   poll:Math.round(clamp(input.pollMinutes||60,5,10080))
 });
@@ -234,8 +234,8 @@ export async function adminData(db,env,url,section){
   const selected=s(url.searchParams.get('novel'),120), chapter=s(url.searchParams.get('chapter'),120);
   const page=Math.round(clamp(url.searchParams.get('page'),1,10000)), offset=(page-1)*50;
   const base={section,page};
-  if(section==='sources')return {...base, sources:await db.all('SELECT * FROM sources ORDER BY name'),origins:(env.ALLOWED_SOURCE_ORIGINS||'').split(',').filter(Boolean)};
-  if(section==='import')return {...base, sources:await db.all('SELECT * FROM sources WHERE enabled=1 ORDER BY name')};
+  if(section==='sources')return {...base, sources:await db.all('SELECT * FROM sources ORDER BY name')};
+  if(section==='import')return base;
   if(section==='catalogue'){
     const novel=selected?bookShape(await find(db,'novels',selected)):null;
     return {...base, novel,novels:await db.all('SELECT * FROM novels ORDER BY created DESC LIMIT 51 OFFSET ?',offset),
