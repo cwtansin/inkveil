@@ -1,7 +1,7 @@
 import { AppError, now, id, parse, truth, clamp, s, slugify, digest } from './core.mjs';
 import { settings, event } from './db.mjs';
 import { catalogue, extractChapter } from './sources.mjs';
-import { translate } from './translate.mjs';
+import { translate, translationConnection } from './translate.mjs';
 
 const leaseMs=240000;
 const activeLease=`EXISTS(SELECT 1 FROM jobs WHERE id=? AND lease_token=? AND status='running')`;
@@ -45,15 +45,17 @@ export async function queueSync(db,novelId,time=now(),priority=0) {
     attempts=0,priority=excluded.priority,error=NULL,updated=excluded.updated
     WHERE jobs.status IN ('done','failed','cancelled')`,'sync:'+novelId,novelId,priority,time,time,time);
 }
-async function claim(db) {
+async function claim(db,chapterId,translationAvailable) {
   const time=now(), token=id();
   return db.first(`UPDATE jobs SET status='running',attempts=attempts+1,lease_token=?,lease_until=?,updated=? WHERE id=(
     SELECT j.id FROM jobs j JOIN novels n ON n.id=j.novel_id JOIN sources s ON s.id=n.source_id
     LEFT JOIN chapters c ON c.id=j.chapter_id
     WHERE n.hidden=0 AND s.enabled=1 AND j.status='queued' AND j.ready<=?
+    AND (? IS NULL OR j.chapter_id=?)
+    AND (?=1 OR j.kind='sync' OR COALESCE(json_extract(c.source_text,'$.language'),n.language) IN ('en','und'))
     AND NOT EXISTS(SELECT 1 FROM jobs active WHERE active.novel_id=j.novel_id AND active.status='running')
     ORDER BY j.priority DESC,j.kind DESC,CASE WHEN j.kind='translate' THEN c.ordinal ELSE 0 END,j.created LIMIT 1)
-    RETURNING *`,token,time+leaseMs,time,time);
+    RETURNING *`,token,time+leaseMs,time,time,chapterId,chapterId,Number(translationAvailable));
 }
 async function sync(db,env,job,novel,source) {
   const time=now(), data=await catalogue(env,source,novel.source_url);
@@ -100,7 +102,7 @@ export async function publish(db,chapterId,versionId,job=null) {
   const row=await db.first('SELECT published_version FROM chapters WHERE id=?',chapterId);
   if(row?.published_version!==versionId) throw new AppError('This version could not be published. Check the source and chapter state.',409);
 }
-async function translateJob(db,env,job,novel,source) {
+async function translateJob(db,env,job,novel,source,config) {
   const chapter=await db.first('SELECT * FROM chapters WHERE id=?',job.chapter_id);
   if(!chapter) throw new AppError('Chapter no longer exists.',404);
   const keepLease=async()=>{
@@ -108,7 +110,8 @@ async function translateJob(db,env,job,novel,source) {
     const res=await db.run(`UPDATE jobs SET lease_until=?,updated=? WHERE id=? AND lease_token=? AND status='running'`,time+leaseMs,time,job.id,job.lease_token);
     if(!res.meta.changes) throw new AppError('The job is no longer active.',409);
   };
-  const original=await extractChapter(env,source,chapter,novel);
+  const saved=parse(chapter.source_text);
+  const original=saved?.manual?saved:await extractChapter(env,source,chapter,novel);
   const hash=await digest(JSON.stringify(original));
   const existing=await db.first('SELECT id,checks FROM versions WHERE chapter_id=? AND source_digest=? ORDER BY created DESC LIMIT 1',chapter.id,hash);
   let version, warnings;
@@ -116,7 +119,6 @@ async function translateJob(db,env,job,novel,source) {
     version=existing.id;
     warnings=parse(existing.checks,{warnings:[]}).warnings;
   }else{
-    const config=await settings(db);
     const result=await translate(db,env,job,novel,original,config,keepLease);
     await keepLease();
     version=id(); warnings=result.checks.warnings;
@@ -139,8 +141,10 @@ async function translateJob(db,env,job,novel,source) {
     await publish(db,chapter.id,version,job);
   }
 }
-export async function tick(db,env,{maxJobs=1,maintenance=true}={}) {
+export async function tick(db,env,{maxJobs=1,maintenance=true,chapterId=null}={}) {
   const time=now();
+  const config=await settings(db);
+  const translationAvailable=Boolean(translationConnection(env,config));
   if(maintenance) {
     await db.batch([
       [`UPDATE jobs SET status=CASE WHEN attempts>=4 THEN 'failed' ELSE 'queued' END,
@@ -149,7 +153,6 @@ export async function tick(db,env,{maxJobs=1,maintenance=true}={}) {
       ['DELETE FROM rate_limits WHERE expires<?',time],
       ['DELETE FROM previews WHERE expires<?',time]
     ]);
-    const config=await settings(db);
     if(config.discovery){
       const sources=await db.all(`SELECT n.id FROM novels n JOIN sources s ON n.source_id=s.id
         WHERE n.auto_update=1 AND n.hidden=0 AND s.enabled=1 AND n.next_check<=?
@@ -163,7 +166,7 @@ export async function tick(db,env,{maxJobs=1,maintenance=true}={}) {
   }
   let processed=0;
   while(processed<maxJobs) {
-    const job=await claim(db);
+    const job=await claim(db,chapterId,translationAvailable);
     if(!job) break;
     processed++;
     const novel=await db.first('SELECT * FROM novels WHERE id=?',job.novel_id);
@@ -171,7 +174,7 @@ export async function tick(db,env,{maxJobs=1,maintenance=true}={}) {
     try {
       if(!novel || !source) throw new AppError('Source is disabled or unavailable.',409);
       if(job.kind==='sync') await sync(db,env,job,novel,source);
-      else await translateJob(db,env,job,novel,source);
+      else await translateJob(db,env,job,novel,source,config);
       await db.run(`UPDATE jobs SET status='done',error=NULL,force=0,lease_until=NULL,lease_token=NULL,updated=? WHERE id=? AND lease_token=?`,now(),job.id,job.lease_token);
     }catch(error){
       const message=error instanceof AppError ? error.message : 'A worker operation failed. Check server logs.';

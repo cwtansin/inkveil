@@ -5,7 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { start } from '../src/node.mjs';
 import { tick } from '../src/jobs.mjs';
 import { checkTranslation } from '../src/translate.mjs';
-import { language } from '../src/sources.mjs';
+import { extractChapter, language } from '../src/sources.mjs';
+import { htmlChapter } from '../src/auto-source.mjs';
 
 const origin=t=>new Promise(resolve=>{
   const server=createServer(t);
@@ -170,6 +171,57 @@ test('structural checks find omitted text, formatting changes and established te
   assert.equal(language('雨がやむまで、彼は橋の下で待った。'),'ja');
   assert.equal(language('문을 열자 작은 새 한 마리가 날아왔다.'),'ko');
   assert.equal(language('山把钟还给了村子，村长站在桥上没有说话。'),'zh');
+});
+test('resumes a saved non-English novel and publishes an English chapter pasted by an editor',async t=>{
+  let chapterRequests=0;
+  const fixture=await origin((req,res)=>{
+    res.setHeader('content-type','text/html; charset=utf-8');
+    if(req.url==='/novel')return res.end('<html lang="zh"><h1>雾中的钟声</h1><div class="chapter-list"><a href="/reader/1">第1章 清晨</a></div></html>');
+    if(req.url==='/reader/1'){
+      chapterRequests++;
+      return res.end('<html lang="zh"><h1>清晨</h1><div class="muye-reader-content"><p>雾中\uE000\uE001\uE002\uE003\uE004钟声穿过整条长街，家家户户都推开了窗。</p></div></html>');
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  t.after(()=>fixture.server.close());
+  const app=await start({port:0,host:'127.0.0.1',RUNTIME:'test',DATABASE_PATH:':memory:',DEMO_DATA:'0',WORKER_ENABLED:'0',
+    TEST_SOURCE_ORIGINS:fixture.url,ADMIN_EMAIL:admin.email,ADMIN_PASSWORD:admin.password,
+    TRANSLATION_API_URL:'',TRANSLATION_MODEL:''});
+  t.after(()=>app.close());
+  const editor=client(app.url);
+  ok(await editor('/api/login',admin));
+  const preview=ok(await editor('/api/admin/import/preview',{url:fixture.url+'/novel'}));
+  const imported=ok(await editor('/api/admin/import/confirm',{ticket:preview.ticket}));
+  assert.match(imported.redirect,new RegExp(imported.id));
+  const existing=ok(await editor('/api/admin/import/preview',{url:fixture.url+'/novel',openExisting:true}));
+  assert.equal(existing.redirect,imported.redirect);
+  assert.match(ok(await editor('/admin/import')),/Saved novels.*雾中的钟声/s);
+  assert.equal(await tick(app.db,app.env),0);
+  assert.equal(chapterRequests,0,'A Chinese chapter waits for a connected translation provider.');
+  const chapter=await app.db.first('SELECT * FROM chapters WHERE novel_id=?',imported.id);
+  const source=await app.db.first('SELECT * FROM sources WHERE origin=?',fixture.url);
+  const chapterPage='/admin/chapters?chapter='+chapter.id;
+  assert.match(ok(await editor(chapterPage)),/Add chapter text/);
+  const unavailable=ok(await editor('/api/admin/chapter/translate',{chapter:chapter.id}),409);
+  assert.match(unavailable.error,/Connect a translation provider/);
+  await assert.rejects(extractChapter(app.env,source,chapter,{language:'zh'}),/encoded font/);
+  assert.equal(htmlChapter('<div class="muye-to-vip"></div><p>A paid preview.</p>',{fanqie:true}).accessRequired,true);
+  ok(await editor('/api/admin/chapter/text',{
+    chapter:chapter.id,textKind:'original',title:'清晨',text:'雾中的钟声穿过整条长街，家家户户都推开了窗。'
+  }));
+  const stored=JSON.parse((await app.db.first('SELECT source_text FROM chapters WHERE id=?',chapter.id)).source_text);
+  assert.equal(stored.manual,true);
+  assert.equal(stored.language,'zh');
+  ok(await editor('/api/admin/chapter/text',{
+    chapter:chapter.id,textKind:'english',title:'Dawn',text:'The bell rang through the fog along the street, and the neighbours opened their windows.'
+  }));
+  const draft=await app.db.first('SELECT id,model FROM versions WHERE chapter_id=?',chapter.id);
+  assert.equal(draft.model,'Manual translation');
+  assert.match(ok(await editor(chapterPage)),/Publish English chapter/);
+  ok(await editor('/api/admin/chapter/publish',{chapter:chapter.id,version:draft.id}));
+  assert.match(ok(await editor('/novel/'+imported.slug+'/chapter/1')),/The bell rang through the fog/);
+  assert.equal((await app.db.first('SELECT status FROM jobs WHERE chapter_id=?',chapter.id)).status,'done');
 });
 test('real OpenAI-compatible model translates an authorised foreign-language novel end to end',
   {skip:!process.env.TEST_REAL_TRANSLATION_URL},async t=>{

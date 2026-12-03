@@ -44,11 +44,20 @@ document.addEventListener('submit',async event=>{
   if(form.dataset.busy)return;
   const data=Object.fromEntries(new FormData(form,event.submitter));
   const controls=$$('button[type=submit],button:not([type])',form);
+  const inlineError=$('[data-form-error]',form);
+  const isImport=form.dataset.api==='/api/admin/import/preview';
+  const preview=isImport?$('#import-preview'):null;
+  const submit=event.submitter;
+  const buttonLabel=submit?.textContent;
   try{
+    if(inlineError)inlineError.hidden=true;
+    if(preview)preview.hidden=true;
+    if(isImport&&submit)submit.textContent='Finding chapters…';
     form.dataset.busy='1';controls.forEach(button=>{button.disabled=true;});
     const result=await api(form.dataset.api,data);
-    if(form.dataset.api==='/api/admin/import/preview'){
-      const p=$('#import-preview');
+    if(form.dataset.go || result.redirect) {location.assign(form.dataset.go||result.redirect);return;}
+    if(preview){
+      const p=preview;
       $('.preview-title',p).textContent=result.title;
       $('.preview-summary',p).textContent=result.summary;
       $('.preview-meta',p).textContent=[result.author,result.language,result.source,result.rights,result.chapters.length+' chapters'].filter(Boolean).join(' · ');
@@ -63,15 +72,36 @@ document.addEventListener('submit',async event=>{
       p.scrollIntoView({block:'nearest'});
       return;
     }
-    if(form.dataset.go || result.redirect) {location.assign(form.dataset.go||result.redirect);return;}
     if(Object.hasOwn(form.dataset,'noReload')){
       const dialog=form.closest('dialog');
       if(dialog)dialog.close();
       form.reset();
       toast(result.message||'Saved.');
     }else location.reload();
-  }catch(error){toast(error.message,true);}
-  finally{delete form.dataset.busy;controls.forEach(button=>{button.disabled=false;});}
+  }catch(error){
+    if(inlineError){inlineError.textContent=error.message;inlineError.hidden=false;}
+    else toast(error.message,true);
+  }finally{
+    if(isImport&&submit)submit.textContent=buttonLabel;
+    delete form.dataset.busy;
+    controls.forEach(button=>{button.disabled=false;});
+  }
+});
+document.addEventListener('change',async event=>{
+  const input=event.target;
+  if(!input.matches('[data-chapter-file]'))return;
+  const file=input.files?.[0];
+  if(!file)return;
+  const form=input.closest('form');
+  const error=$('[data-form-error]',form);
+  try{
+    if(file.size>350000)throw new Error('Choose a .txt file for a single chapter.');
+    $('[name=text]',form).value=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+    error.hidden=true;
+  }catch(cause){
+    error.textContent=cause instanceof TypeError?'Save the file as UTF-8 text and choose it again.':cause.message;
+    error.hidden=false;
+  }finally{input.value='';}
 });
 const search=$('[data-search]'), suggestions=$('#suggestions');
 if(search && suggestions){

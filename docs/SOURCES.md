@@ -2,6 +2,8 @@
 
 Paste a public HTTP or HTTPS novel page or chapter directory into **Admin → Import**. Automatic detection uses page metadata, chapter links and common chapter text layouts. It can follow a linked chapter directory and up to eight directory pages per preview. Recognised JSON manifests are detected automatically as well. Inkveil saves the source when a preview succeeds. Source notes are optional.
 
+The chapter list is saved before translation begins. If a chapter's site provides an encoded font or asks for additional access, use the novel under **Saved novels** and open the chapter. **Open original chapter** takes you to the source. **Add chapter text** accepts a readable original or an English translation by paste or UTF-8 `.txt` file. Original non-English text can be translated after connecting a provider. An English draft can be reviewed and published directly.
+
 Choose **Admin → Sources** to change an individual website's adapter, set optional notes, or pause importing from it. Inkveil requests public pages, checks redirects, and keeps chapter and directory requests on the source website. A chapter page must provide its prose in the HTML or JSON response. For a page that loads chapters with JavaScript, use a public chapter directory or a JSON manifest if the source provides one.
 
 ## JSON manifest

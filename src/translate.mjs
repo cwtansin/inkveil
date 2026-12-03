@@ -13,6 +13,15 @@ export function providers(env) {
   }
   return result;
 }
+export function translationConnection(env,config) {
+  const provider=providers(env)[config.provider];
+  const model=config.model||provider?.model;
+  if(!provider?.url||!model)return null;
+  let url;
+  try { url=new URL(provider.url); } catch { return null; }
+  if(url.hostname==='api.openai.com'&&!provider.key)return null;
+  return {provider,model};
+}
 const markers = str => [...str.matchAll(/⟪\/?[ib]⟫/g)].map(match=>match[0]).join('');
 export function checkTranslation(source, translated, {english=false,glossary=[]}={}) {
   const errors=[], warnings=[];
@@ -125,9 +134,9 @@ function normalizedTerms(terms) {
 export async function translate(db,env,job,novel,source,config,keepLease) {
   const blocks=source.blocks.map((block,index)=>({...block,id:index+1}));
   if(source.language==='en') return {title:source.title,blocks:source.blocks, terms:[], model:'Original English',memory:novel.memory,checks:{errors:[],warnings:[]}};
-  const provider=providers(env)[config.provider];
-  const model=config.model || provider?.model;
-  if (!model || !provider?.url) throw new AppError('Configure an OpenAI-compatible translation API and a model, then retry.',503);
+  const connection=translationConnection(env,config);
+  if (!connection) throw new AppError('Connect a translation provider under Translation settings, then try again.',503);
+  const {provider,model}=connection;
   const terms=await db.all('SELECT original,english,kind,notes FROM glossary WHERE novel_id=? ORDER BY locked DESC,updated DESC LIMIT 800',novel.id);
   const translated=[], discovered=[], warnings=[];
   let title='', memory=novel.memory;

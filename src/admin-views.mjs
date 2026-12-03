@@ -1,6 +1,6 @@
 import { layout } from './views.mjs';
 import { icon } from './icons.mjs';
-import { esc as e, when, since, parse, languageName, LANGUAGES } from './core.mjs';
+import { cleanUrl, esc as e, when, since, parse, languageName, LANGUAGES } from './core.mjs';
 import { isSiteOwnerAccount } from './auth.mjs';
 
 const sections={overview:'Overview',import:'Import',sources:'Sources',catalogue:'Catalogue',jobs:'Queue',glossary:'Glossary',settings:'Translation settings',moderation:'Moderation',people:'Users',activity:'Activity & costs'};
@@ -15,6 +15,8 @@ const action=(path,body,classes='',extra='')=>`<form class="${classes}" data-api
 const form=(path,body)=>action(path,body,'form-card form-stack');
 const href=(section,key='',value='')=>'/admin/'+section+(key?'?'+key+'='+encodeURIComponent(value):'');
 const link=(label,url)=>`<a class="text-link" href="${e(url)}">${e(label)}</a>`;
+const primaryLink=(label,url)=>`<a class="btn primary" href="${e(url)}">${e(label)}</a>`;
+const translationSetup=()=>link('Set up automatic translation','/admin/settings#translation-connection');
 const heading=title=>`<h2>${e(title)}</h2>`;
 const message=text=>`<p class="muted admin-message">${e(text)}</p>`;
 const tr=cells=>`<tr>${cells.map(cell=>'<td>'+cell+'</td>').join('')}</tr>`;
@@ -43,15 +45,22 @@ function sources(data){
     ${data.sources.map(source=>`<details class="admin-detail"><summary><strong>${e(source.name)}</strong> ${status(source.enabled?'Enabled':'Disabled')} <span>${e(source.health||'Awaiting first check')}</span></summary>
       <p class="muted">${source.checked?'Last checked '+e(when(source.checked)):''}</p>${form('source',sourceFields(source))}</details>`).join('')||message('No sources configured.')}</section>`;
 }
-function importing(){
-  return `<p class="admin-message">Paste the public novel page or chapter directory URL. Inkveil looks up the title and chapter list for you to review.</p>
-    ${form('import/preview',input('Novel or chapter directory URL','url','','url','required placeholder="https://books.example/novel"')+button('Preview import'))}
-    <section id="import-preview" class="form-card" hidden><h2 class="preview-title"></h2><p class="preview-meta muted"></p><p class="preview-summary"></p><p class="preview-issues status-failed"></p>
-    <details><summary>Review chapter directory</summary><ol class="preview-chapters"></ol></details>
-    ${action('import/confirm',hidden('ticket','')+input('English display title','title','','text','required maxlength="250"')+
-    checkbox('Check this source automatically','autoUpdate',true)+checkbox('Publish clean translations automatically','autoPublish')+
-    input('Check interval (minutes)','pollMinutes',60,'number','min="5" max="10080" required')+
-    button('Confirm import'),'form-stack','data-go="/admin/jobs"')}</section>`;
+function importing(data){
+  const recent=data.recent.length?`<section aria-label="Saved novels" class="content-section">${heading('Saved novels')}
+    ${table(['Novel','Chapter links','Published'],data.recent.map(n=>tr([
+      link(n.title,href('catalogue','novel',n.id)),n.chapters,n.published
+    ])))}</section>`:'';
+  return `<p class="admin-message">Paste a novel link to find its chapters. Continue an earlier import under Saved novels.</p>
+    ${form('import/preview',hidden('openExisting','on')+input('Novel or chapter directory URL','url','','url','required placeholder="https://books.example/novel"')+
+    '<p class="notice-error" data-form-error role="alert" hidden></p>'+button('Find chapters'))}
+    <section id="import-preview" class="form-card" hidden><h2 class="preview-title"></h2><p class="preview-meta muted"></p><p class="preview-summary"></p>
+    <p>Save the novel to open its chapter list and see the next step for translation.</p>
+    <details><summary>Review chapter links</summary><p class="preview-issues"></p><ol class="preview-chapters"></ol></details>
+    ${action('import/confirm',hidden('ticket','')+input('Display title','title','','text','required maxlength="250"')+
+    '<details><summary>Import options</summary>'+
+    checkbox('Check for new chapters','autoUpdate',true)+checkbox('Publish clean translations automatically','autoPublish')+
+    input('Check interval (minutes)','pollMinutes',60,'number','min="5" max="10080" required')+'</details>'+
+    '<p class="notice-error" data-form-error role="alert" hidden></p>'+button('Save novel &amp; open chapters'),'form-stack')}</section>${recent}`;
 }
 function novelFields(n={}){
   return input('English display title','title',n.title,'text','required maxlength="250"')+input('Original title','original',n.original)+
@@ -74,26 +83,65 @@ function catalogueView(ctx,data){
     <details class="admin-detail"><summary>Add an original novel manually</summary>${form('novel',novelFields()+button('Create novel'))}</details>`;
   }
   const sample='[\n  {"kind":"p","text":"Chapter text goes here."}\n]';
-  return `<div class="button-row">${link('All novels',href('catalogue'))}${link('Novel glossary',href('glossary','novel',n.id))}
+  const {chapters,published,failed}=data.progress;
+  return `<div class="button-row">${link('All novels',href('catalogue'))}</div>
+    <section class="form-card form-stack"><h2>${e(n.title)}</h2>
+    <p>${chapters} chapter links · ${published} published${failed?' · '+failed+' need attention':''}</p>
+    ${data.fanqie?message('Some Fanqie chapters use an encoded font or require access on Fanqie. You can add readable original text or an English translation on each chapter page.') : ''}
+    ${!data.translationReady&&n.language!=='en'?message('Connect an AI provider to translate automatically, or add an English translation to publish a chapter.')+translationSetup():''}
+    <div class="button-row">${data.next?primaryLink('Open chapter '+data.next.ordinal,href('chapters','chapter',data.next.id)):''}
+    ${published&&!n.hidden?link('Open novel in reader','/novel/'+encodeURIComponent(n.slug)):''}</div></section>
+    <section class="content-section">${heading('Chapter directory')}
+    ${table(['Chapter','Title','State','Published'],data.chapters.slice(0,50).map(ch=>tr([ch.ordinal,link(ch.title,href('chapters','chapter',ch.id)),
+      status(ch.published_version?'Published':ch.job_status==='failed'?'Needs attention':ch.state),e(when(ch.published))])))}
+    ${pager(ctx,data,data.chapters.length>50)}</section>
+    <details class="admin-detail"><summary>Source and novel settings</summary>
+    <div class="button-row">${link('Novel glossary',href('glossary','novel',n.id))}
     ${n.source_id?smallAction('novel/sync',n.id,'id','Check source now'):''}</div>
     ${n.source_id?form('novel/priority',hidden('id',n.id)+input('Priority for waiting jobs','priority',0,'number','min="-100" max="100"')+button('Update priority','soft')):''}
-    ${n.sync_state?message(n.sync_state):''}<section class="content-section">${heading('Chapter directory')}
-    ${table(['Chapter','Title','State','Public version'],data.chapters.slice(0,50).map(ch=>tr([ch.ordinal,link(ch.title,href('chapters','chapter',ch.id)),status(ch.state),e(when(ch.published))])))}
-    ${pager(ctx,data,data.chapters.length>50)}</section>
+    ${n.sync_state?message(n.sync_state):''}
+    ${form('novel',hidden('id',n.id)+heading('Edit metadata')+novelFields(n)+button('Save novel'))}</details>
     <details class="admin-detail"><summary>Add a chapter manually</summary>
     ${form('chapter/new',hidden('novel',n.id)+input('Chapter number','ordinal','','number','required min="1"')+input('Chapter title','title','','text','required')+
     textarea('Paragraphs as JSON blocks','blocks','',6,'required placeholder="'+e(sample)+'"')+button('Save for review'))}</details>
-    ${form('novel',hidden('id',n.id)+heading('Edit metadata')+novelFields(n)+button('Save novel'))}
     <details class="admin-detail"><summary>Delete novel</summary><p>This removes the novel, chapters, versions and related reader records.</p>
     ${form('novel/delete',hidden('id',n.id)+input('Type the slug '+e(n.slug)+' to confirm','confirm','','text','required')+button('Delete novel','danger'))}</details>`;
 }
 function chapterView(data){
   const {ch,novel:n,version:v,versions}=data;
   const checks=parse(v?.checks,{errors:[],warnings:[]});
+  const draft=parse(v?.blocks,[]);
   const original=parse(ch.source_text);
+  const sourceUrl=cleanUrl(ch.source_url);
+  const language=original?.language||n.language;
+  const translateReady=data.translationReady||['en','und'].includes(language);
+  const running=data.job?.status==='running';
+  const chapterUrl=href('chapters','chapter',ch.id);
+  const readerUrl='/novel/'+encodeURIComponent(n.slug)+'/chapter/'+ch.ordinal;
+  const textForm=form('chapter/text',heading('Add chapter text')+hidden('chapter',ch.id)+
+    input('Chapter title','title',v?.title||ch.title,'text','required maxlength="250"')+
+    (sourceUrl?select('What are you adding?','textKind',[['original','Original chapter text'],['english','English translation']],
+      v?'english':'original'):hidden('textKind','english'))+
+    textarea('Chapter text','text','',9,'required placeholder="Paste the chapter text here"')+
+    '<label>Or choose a UTF-8 .txt file<input type="file" accept=".txt,text/plain" data-chapter-file></label>'+
+    '<p class="notice-error" data-form-error role="alert" hidden></p>'+button('Save chapter text'));
   return `<div class="button-row">${link(n.title,href('catalogue','novel',n.id))} ${status(ch.state)}
-    ${ch.source_url?smallAction('chapter/regenerate',ch.id,'chapter','Regenerate'):''}
-    ${ch.published_version?smallAction('chapter/unpublish',ch.id,'chapter','Unpublish'):''}</div>
+    ${sourceUrl?`<a class="text-link" href="${e(sourceUrl)}" target="_blank" rel="noopener noreferrer">${data.fanqie?'Open on Fanqie':'Open original chapter'}</a>`:''}
+    ${ch.published_version&&!n.hidden?link('Read chapter',readerUrl):''}</div>
+    ${sourceUrl?`<section class="form-card form-stack">${heading('Translation')}
+    ${data.job?.error?message(data.job.error):''}
+    ${data.fanqie&&!original?message('If Fanqie returns encoded text or requires access, add a readable copy you have or an English translation below.'):''}
+    ${original?.manual?message('Original text saved.'):''}
+    ${!translateReady?message('Connect a provider to translate the original automatically. You can also add an English translation here.')+translationSetup():''}
+    ${translateReady&&!running?smallAction('chapter/translate',ch.id,'chapter',v?'Translate again':'Translate this chapter'):''}
+    ${running?message('Translation is running.'):''}
+    ${translateReady?link('Refresh chapter status',chapterUrl):''}</section>`:''}
+    ${v?form('chapter/publish',hidden('chapter',ch.id)+hidden('version',v.id)+heading('Publish English chapter')+
+      message(v.title)+`<details><summary>Read the draft</summary><pre class="source-text">${e(draft.map(block=>block.text).join('\n\n'))}</pre></details>`+
+      (checks.errors.length?checkbox('I reviewed the flagged errors and approve publishing','override'):'')+
+      button('Publish chapter')):''}
+    ${v?`<details class="admin-detail"><summary>Add or replace chapter text</summary>${textForm}</details>`:textForm}
+    <details class="admin-detail"><summary>Versions and publishing options</summary>
     <section class="content-section">${heading('Version history')}
     ${table(['Revision','Title','Model','State'],versions.map(item=>tr([link(when(item.created),href('chapters','chapter',ch.id)+'&version='+encodeURIComponent(item.id)),
     e(item.title),e(item.model),item.id===ch.published_version?status('Published'):item.id===v?.id?status('Selected'):'—'])), 'No translation versions yet.')}</section>
@@ -101,12 +149,12 @@ function chapterView(data){
     ${v?`<div class="form-card"><h2>Quality checks</h2>
     ${checks.errors.length+checks.warnings.length?`<ul>${[...checks.errors,...checks.warnings].map(value=>'<li>'+e(value)+'</li>').join('')}</ul>`:message('No structural issues flagged.')}</div>
     ${form('chapter/edit',hidden('chapter',ch.id)+heading('Edit English version')+input('Chapter title','title',v.title,'text','required')+
-    textarea('Chapter blocks (JSON)','blocks',JSON.stringify(parse(v.blocks,[]),null,2),16,'required')+button('Save new version'))}
-    <div class="publication-forms">${form('chapter/publish',hidden('chapter',ch.id)+hidden('version',v.id)+heading('Publish this revision')+
-    (checks.errors.length?checkbox('I reviewed the flagged errors and approve publishing','override'):'')+button('Publish now'))}
+    textarea('Chapter blocks (JSON)','blocks',JSON.stringify(draft,null,2),16,'required')+button('Save new version'))}
+    <div class="publication-forms">
     ${versions[0]?.id===v.id?form('chapter/schedule',hidden('chapter',ch.id)+hidden('version',v.id)+heading('Schedule publication')+
     input('Publish at (UTC)','date','','text','required placeholder="2026-12-31T18:00:00Z"')+
-    (checks.errors.length?checkbox('I reviewed the flagged errors and approve publishing','override'):'')+button('Schedule')):''}</div>`:''}`;
+    (checks.errors.length?checkbox('I reviewed the flagged errors and approve publishing','override'):'')+button('Schedule')):''}</div>`:''}
+    ${ch.published_version?smallAction('chapter/unpublish',ch.id,'chapter','Unpublish'):''}</details>`;
 }
 function jobsView(ctx,data){
   return `<div class="button-row">${action('tick',button('Run one worker pass'),'inline-form','data-no-reload')} ${link('Refresh queue',href('jobs')+(data.status?'?status='+encodeURIComponent(data.status):''))}</div>
@@ -137,8 +185,14 @@ function glossaryView(ctx,data){
 }
 function configView(data){
   const c=data.config;
-  return `<p class="admin-message">Configure provider URLs and private keys in the server environment. Provider secrets are never returned to this page.</p>
-  ${form('settings',select('Provider','provider',data.providers.map(p=>[p.name,p.name+' · '+(p.available?'configured':'needs endpoint or model')]),c.provider)+
+  return `<section id="translation-connection" class="form-card">${heading('Automatic translation')}
+  <p>${data.translationReady?'Translation settings are in place.':'Connect a translation provider to translate imported chapters.'}</p>
+  <ol><li>${data.managed?`Open <a class="text-link" href="https://chatgpt.com/sites" target="_blank" rel="noopener noreferrer">ChatGPT Sites</a>, select Inkveil, and open its environment settings.`:'Open the server environment or the app’s .env file.'}</li>
+  <li>Add <code>TRANSLATION_API_URL</code> and <code>TRANSLATION_MODEL</code> using the endpoint and model given by your provider.</li>
+  <li>If your provider requires a key, save it as the secret <code>TRANSLATION_API_KEY</code>.</li>
+  <li>${data.managed?'Deploy Inkveil with those settings.':'Restart Inkveil.'} Return to your chapter and select <strong>Translate this chapter</strong>.</li></ol>
+  </section>
+  ${form('settings',select('Provider','provider',data.providers.map(p=>[p.name,p.name+' · '+(p.available?'configured':'setup required')]),c.provider)+
   input('Model override','model',c.model)+textarea('Editorial prompt','prompt',c.prompt,6)+
   input('Maximum output tokens per request','maxOutputTokens',c.maxOutputTokens,'number','min="512" max="16000"')+
   input('Input price (USD per million tokens)','inputRate',c.inputRate,'number','min="0" step="any"')+
@@ -184,7 +238,7 @@ function overview(d){
 export function adminView(ctx,d){
   const title=d.section==='chapters'?'Chapter '+d.ch.ordinal:sections[d.section];
   const body={
-    overview:()=>overview(d),sources:()=>sources(d),import:()=>importing(),catalogue:()=>catalogueView(ctx,d),chapters:()=>chapterView(d),
+    overview:()=>overview(d),sources:()=>sources(d),import:()=>importing(d),catalogue:()=>catalogueView(ctx,d),chapters:()=>chapterView(d),
     jobs:()=>jobsView(ctx,d),glossary:()=>glossaryView(ctx,d),settings:()=>configView(d),moderation:()=>moderation(ctx,d),activity:()=>activity(ctx,d),
     people:()=>table(['Account','Joined','Permissions'],d.users.slice(0,50).map(u=>{
       const owner=isSiteOwnerAccount(u);

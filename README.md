@@ -21,10 +21,10 @@ For an empty production catalogue, set `DEMO_DATA=0` before starting a new datab
 
 ## Import a novel
 
-1. Under **Admin → Import**, paste the novel page or its chapter directory URL and select **Preview import**. Inkveil tries to detect the public HTML or JSON format and saves the source automatically.
-2. Review the metadata and chapter list, then confirm the English title and publication policy. **Sources** offers custom selectors for unusual page layouts. [Source adapters](docs/SOURCES.md)
-3. The queue picks up chapters automatically. Choose automatic publication for clean results or review each source and version under **Catalogue** before publishing.
-4. While source checks are enabled, new chapter entries are discovered on the selected interval. Followers receive an in-app notification when a chapter first publishes.
+1. Under **Admin → Import**, paste the novel page or chapter directory URL and select **Find chapters**.
+2. Review the title and chapter links, then select **Save novel & open chapters**. Return later through **Saved novels**. [Source adapters](docs/SOURCES.md)
+3. **Open chapter 1** or choose another chapter. With a translation provider configured, select **Translate this chapter**. To supply text yourself, paste it or choose a UTF-8 `.txt` file under **Add chapter text**.
+4. Review the English draft and choose **Publish chapter**. Followers receive an in-app notification when it first publishes.
 
 ## Translation setup
 

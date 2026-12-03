@@ -1,8 +1,8 @@
-import { AppError, clamp, id, imageUrl, list, now, parse, requireValue, s, slugify, truth } from './core.mjs';
+import { AppError, clamp, digest, id, imageUrl, list, now, parse, requireValue, s, slugify, truth } from './core.mjs';
 import { event, settings, bookShape } from './db.mjs';
-import { normalizeSource, previewImport } from './sources.mjs';
+import { blocksOf, isFanqie, language, normalizeSource, previewImport } from './sources.mjs';
 import { publish, confirmImport, queueSync, tick } from './jobs.mjs';
-import { providers, checkTranslation } from './translate.mjs';
+import { providers, checkTranslation, translationConnection } from './translate.mjs';
 import { isSiteOwnerAccount } from './auth.mjs';
 
 const requiredText=(value,label,max=250)=>requireValue(s(value,max),label+' is required.');
@@ -35,7 +35,10 @@ function chapterBlocks(input) {
 export async function adminMutation(path, db, env, user, input) {
   switch(path){
     case 'import/preview': return previewImport(db,env,user,input);
-    case 'import/confirm': return confirmImport(db,user,input);
+    case 'import/confirm': {
+      const imported=await confirmImport(db,user,input);
+      return {...imported,redirect:'/admin/catalogue?novel='+encodeURIComponent(imported.id)};
+    }
     case 'cover':{
       const base64=String(input.base64||'');
       if(base64.length>280000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64))throw new AppError('Upload a WebP cover under 205 KB.');
@@ -110,6 +113,54 @@ export async function adminMutation(path, db, env, user, input) {
       ]);
       return {redirect:'/admin/chapters?chapter='+encodeURIComponent(c)};
     }
+    case 'chapter/text':{
+      const ch=await find(db,'chapters',input.chapter);
+      const title=requiredText(input.title,'Chapter title');
+      if(!['original','english'].includes(input.textKind))throw new AppError('Choose the type of chapter text.');
+      const blocks=blocksOf(String(input.text||'').split(/\r?\n/));
+      const time=now();
+      const free=`NOT EXISTS (SELECT 1 FROM jobs WHERE chapter_id=? AND status='running')`;
+      const updates=[];
+      if(input.textKind==='original'){
+        if(!ch.source_url)throw new AppError('Choose a chapter imported from a source website.');
+        const novel=await find(db,'novels',ch.novel_id);
+        const detected=language(blocks.map(block=>block.text).join('\n'));
+        const original={title,blocks,language:detected==='und'?novel.language:detected,manual:true};
+        const text=JSON.stringify(original);
+        updates.push([`UPDATE chapters SET source_text=?,source_digest=? WHERE id=? AND `+free,text,await digest(text),ch.id,ch.id]);
+      }else{
+        const original=parse(ch.source_text);
+        const numbered=entries=>entries.map((entry,i)=>({...entry,id:i+1}));
+        const checks=original?checkTranslation(numbered(original.blocks),numbered(blocks),{english:original.language==='en'}):{errors:[],warnings:[]};
+        updates.push(
+          [`INSERT INTO versions(id,chapter_id,title,blocks,model,checks,source_digest,created)
+            SELECT ?,?,?,?,?,?,?,? WHERE `+free,id(),ch.id,title,JSON.stringify(blocks),'Manual translation',JSON.stringify(checks),ch.source_digest,time,ch.id],
+          [`UPDATE chapters SET state='review',publish_after=NULL WHERE id=? AND `+free,ch.id,ch.id]
+        );
+      }
+      updates.push([`UPDATE jobs SET status='paused',error=NULL,force=0,updated=? WHERE chapter_id=? AND status IN ('queued','failed','paused')`,time,ch.id]);
+      const [result]=await db.batch(updates);
+      if(!result.meta.changes)throw new AppError('Translation is running. Refresh the chapter before saving another version.',409);
+      return {redirect:'/admin/chapters?chapter='+encodeURIComponent(ch.id)};
+    }
+    case 'chapter/translate':{
+      const ch=await find(db,'chapters',input.chapter);
+      const novel=await find(db,'novels',ch.novel_id);
+      if(!novel.source_id||novel.hidden||!ch.source_url)throw new AppError('Choose a visible chapter imported from a source.');
+      const source=await find(db,'sources',novel.source_id);
+      if(!source.enabled)throw new AppError('Enable this source under Sources first.');
+      const original=parse(ch.source_text);
+      if(!['en','und'].includes(original?.language||novel.language)&&!translationConnection(env,await settings(db))){
+        throw new AppError('Connect a translation provider under Translation settings first. You can also save an English draft on this page.',409);
+      }
+      const time=now();
+      const result=await db.run(`UPDATE jobs SET status='queued',attempts=0,ready=?,updated=?,error=NULL,
+        force=CASE WHEN status='done' THEN 1 ELSE 0 END WHERE chapter_id=? AND status<>'running'`,time,time,ch.id);
+      if(!result.meta.changes)throw new AppError('Translation is already running or the job is unavailable. Refresh the chapter.',409);
+      const work=tick(db,env,{chapterId:ch.id,maintenance:false});
+      if(env.defer)env.defer(work);else await work;
+      return {redirect:'/admin/chapters?chapter='+encodeURIComponent(ch.id)};
+    }
     case 'chapter/edit':{
       const ch=await find(db,'chapters',input.chapter);
       const blocks=chapterBlocks(input);
@@ -139,6 +190,7 @@ export async function adminMutation(path, db, env, user, input) {
         return {message:'Chapter publication scheduled.'};
       }
       await publish(db,ch.id,version.id);
+      await db.run(`UPDATE jobs SET status='done',error=NULL,force=0,updated=? WHERE chapter_id=? AND status IN ('queued','paused','failed')`,now(),ch.id);
       return {message:'Chapter published.'};
     }
     case 'chapter/unpublish':{
@@ -235,11 +287,22 @@ export async function adminData(db,env,url,section){
   const page=Math.round(clamp(url.searchParams.get('page'),1,10000)), offset=(page-1)*50;
   const base={section,page};
   if(section==='sources')return {...base, sources:await db.all('SELECT * FROM sources ORDER BY name')};
-  if(section==='import')return base;
+  if(section==='import')return {...base,recent:await db.all(`SELECT n.id,n.title,n.source_url,
+    (SELECT COUNT(*) FROM chapters c WHERE c.novel_id=n.id) AS chapters,
+    (SELECT COUNT(*) FROM chapters c WHERE c.novel_id=n.id AND c.published_version IS NOT NULL) AS published
+    FROM novels n WHERE n.source_id IS NOT NULL AND n.hidden=0 ORDER BY n.created DESC LIMIT 5`)};
   if(section==='catalogue'){
     const novel=selected?bookShape(await find(db,'novels',selected)):null;
-    return {...base, novel,novels:await db.all('SELECT * FROM novels ORDER BY created DESC LIMIT 51 OFFSET ?',offset),
-      chapters:novel?await db.all('SELECT * FROM chapters WHERE novel_id=? ORDER BY ordinal LIMIT 51 OFFSET ?',novel.id,offset):[]};
+    if(!novel)return {...base,novel,novels:await db.all('SELECT * FROM novels ORDER BY created DESC LIMIT 51 OFFSET ?',offset)};
+    const [chapters,progress,next,config]=await Promise.all([
+      db.all(`SELECT c.*,j.status AS job_status FROM chapters c LEFT JOIN jobs j ON j.chapter_id=c.id
+        WHERE c.novel_id=? ORDER BY c.ordinal LIMIT 51 OFFSET ?`,novel.id,offset),
+      db.first(`SELECT COUNT(*) AS chapters,COUNT(c.published_version) AS published,
+        COALESCE(SUM(j.status='failed'),0) AS failed FROM chapters c LEFT JOIN jobs j ON j.chapter_id=c.id WHERE c.novel_id=?`,novel.id),
+      db.first('SELECT id,ordinal FROM chapters WHERE novel_id=? AND published_version IS NULL ORDER BY ordinal LIMIT 1',novel.id),
+      settings(db)
+    ]);
+    return {...base,novel,chapters,progress,next,fanqie:isFanqie(novel.source_url),translationReady:Boolean(translationConnection(env,config))};
   }
   if(section==='chapters'){
     const ch=await find(db,'chapters',chapter);
@@ -247,7 +310,9 @@ export async function adminData(db,env,url,section){
     const versions=await db.all('SELECT id,title,model,checks,created FROM versions WHERE chapter_id=? ORDER BY created DESC LIMIT 100',ch.id);
     const versionId=s(url.searchParams.get('version'),120)||versions[0]?.id;
     const version=versionId?await db.first('SELECT * FROM versions WHERE id=? AND chapter_id=?',versionId,ch.id):null;
-    return {...base, ch,novel,version,versions};
+    return {...base,ch,novel,version,versions,fanqie:isFanqie(ch.source_url),
+      job:await db.first('SELECT status,error FROM jobs WHERE chapter_id=?',ch.id),
+      translationReady:Boolean(translationConnection(env,await settings(db)))};
   }
   if(section==='jobs'){
     const status=s(url.searchParams.get('status'),20);
@@ -261,7 +326,11 @@ export async function adminData(db,env,url,section){
   }
   if(section==='settings'){
     const config=await settings(db);
-    return {...base, config, providers:Object.entries(providers(env)).map(([name,p])=>({name,model:p.model,available:Boolean(p.url&&p.model)}))};
+    return {...base,config,managed:env.RUNTIME==='worker',
+      translationReady:Boolean(translationConnection(env,config)),
+      providers:Object.keys(providers(env)).map(name=>({name,available:Boolean(translationConnection(env,{
+        provider:name,model:name===config.provider?config.model:''
+      }))}))};
   }
   if(section==='people'){
     return {...base, users:await db.all('SELECT id,email,name,role,disabled,created FROM users ORDER BY created DESC LIMIT 51 OFFSET ?',offset)};

@@ -9,6 +9,10 @@ import { automaticCatalogue, htmlChapter } from './auto-source.mjs';
 
 const limitBytes = 2_000_000;
 const automaticAccept = 'text/html, application/xhtml+xml, application/json;q=0.9';
+export const isFanqie = value => {
+  const url=cleanUrl(value);
+  return Boolean(url && /^(?:www\.)?fanqienovel\.com$/i.test(new URL(url).hostname));
+};
 const codes = { cmn:'zh', jpn:'ja', kor:'ko', eng:'en', spa:'es', fra:'fr', deu:'de', rus:'ru', ita:'it', por:'pt',
   arb:'ar', hin:'hi', vie:'vi', ind:'id', tha:'th', tur:'tr', ukr:'uk', nld:'nl', pol:'pl', heb:'he', zsm:'ms', swe:'sv',
   fin:'fi', dan:'da', nob:'no', pes:'fa' };
@@ -101,7 +105,7 @@ async function getSource(env, url, accepts, origin) {
   }
   throw new AppError('The source redirected too many times.',502);
 }
-function blocksOf(raw) {
+export function blocksOf(raw) {
   const provided = Array.isArray(raw) ? raw : String(raw ?? '').split(/\r?\n\s*\r?\n/);
   if (provided.length > 1600) throw new AppError('Source chapter has too many blocks.');
   const blocks=provided.map(block=>{
@@ -112,6 +116,10 @@ function blocksOf(raw) {
   const length=blocks.reduce((sum, b)=>sum+b.text.length,0);
   if (length>200000 || blocks.some(b=>b.text.length>12000)) throw new AppError('Source chapter exceeds the supported text size.');
   if (length<20) throw new AppError('Chapter content is empty or incomplete.',422);
+  const encoded=blocks.reduce((sum,block)=>sum+(block.text.match(/\p{Co}/gu)||[]).length,0);
+  if(encoded>=4&&encoded/length>.05){
+    throw new AppError('The source uses an encoded font for this chapter. Open the original on its website or add a readable text copy in Inkveil.',422);
+  }
   return blocks;
 }
 function htmlCatalogue(raw, url, config) {
@@ -132,7 +140,7 @@ function htmlCatalogue(raw, url, config) {
   };
 }
 const adapters = {
-  auto:{accepts:automaticAccept,chapter:raw=>parse(raw)||htmlChapter(raw)},
+  auto:{accepts:automaticAccept,chapter:(raw,_url,config)=>parse(raw)||htmlChapter(raw,config)},
   manifest: {
     accepts:'application/json',
     catalogue:raw=>parse(raw),
@@ -238,7 +246,12 @@ export async function catalogue(env,source,url,first=null) {
 export async function extractChapter(env,source,chapter,novel) {
   const adapter=adapters[source.adapter];
   const page=await getSource(env,chapter.source_url,adapter.accepts,source.origin);
-  const result=adapter.chapter(page.raw,page.url,parse(source.config,{}));
+  const config=parse(source.config,{});
+  const fanqie=isFanqie(page.url);
+  const result=adapter.chapter(page.raw,page.url,fanqie?{
+    ...config,fanqie:true,content:config.content||'.muye-reader-content',chapterTitle:config.chapterTitle||'.muye-reader-head-title, h1'
+  }:config);
+  if(result?.accessRequired)throw new AppError('Fanqie requires access for this chapter. Open it on Fanqie or add a readable text copy in Inkveil.',422);
   if (!result) throw new AppError('Inkveil could not find readable chapter text on the source page.',422);
   const blocks=blocksOf(result.blocks || result.content);
   const text=blocks.map(block=>block.text).join('\n');
@@ -247,14 +260,20 @@ export async function extractChapter(env,source,chapter,novel) {
 }
 export async function previewImport(db,env,user,input) {
   const entered=sourceUrl(input.url,env);
+  const openSaved=novel=>{
+    if(truth(input.openExisting))return {redirect:'/admin/catalogue?novel='+encodeURIComponent(novel.id)};
+    throw new AppError('This novel is already in the catalogue.',409);
+  };
+  const saved=await db.first('SELECT id FROM novels WHERE source_url=?',entered);
+  if(saved)return openSaved(saved);
   let source=await db.first('SELECT * FROM sources WHERE origin=?',new URL(entered).origin);
   if(source&&!source.enabled)throw new AppError('This source is disabled in Sources.',403);
   const first=await getSource(env,entered,source?adapters[source.adapter].accepts:automaticAccept,source?.origin);
   const url=first.url;
   if(!source)source=await db.first('SELECT * FROM sources WHERE origin=?',new URL(url).origin);
   if(source&&!source.enabled)throw new AppError('This source is disabled in Sources.',403);
-  const existing=await db.first('SELECT slug FROM novels WHERE source_url IN (?,?)',entered,url);
-  if(existing) throw new AppError('This novel is already in the catalogue.',409);
+  const existing=url!==entered?await db.first('SELECT id FROM novels WHERE source_url=?',url):null;
+  if(existing)return openSaved(existing);
   const autoSource={origin:new URL(url).origin,name:new URL(url).hostname,adapter:'auto',config:'{}',rights:''};
   let data;
   try{

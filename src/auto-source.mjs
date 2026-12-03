@@ -11,7 +11,7 @@ const chapterRegions = [
 const contentRegions = [
   '[itemprop="articleBody"]', '#chapter-content', '#chapterContent', '#chapter-body',
   '#chapter-text', '#chr-content', '#content-read', '.chapter-content', '.chapter-body',
-  '.chapter-text', '.reading-content', '.read-content', '.text-reader', '.entry-content'
+  '.chapter-text', '.reading-content', '.read-content', '.text-reader', '.entry-content', '.muye-reader-content'
 ];
 const omittedTags = new Set(['script','style','template','noscript','iframe','nav','header','footer','aside','form','button']);
 const omittedSelector = 'script,style,template,noscript,iframe,nav,header,footer,aside,form,button,[hidden],[aria-hidden="true"],.chapter-nav,.chapter-navigation,.comments,.advertisement,.adsbygoogle';
@@ -159,6 +159,7 @@ function blocked(node,root,omitted){
 }
 export function htmlChapter(raw,config={}){
   const document=parseDocument(raw);
+  if(config.fanqie&&selectOne('.muye-to-vip',document))return {accessRequired:true};
   const selectable=config.content?[config.content]:[...contentRegions,'main article','article','main'];
   for(const selector of selectable){
     const main=selectOne(selector,document);
