@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { start } from '../src/node.mjs';
+import { tick } from '../src/jobs.mjs';
+import { checkTranslation } from '../src/translate.mjs';
+import { language } from '../src/sources.mjs';
+
+const origin=t=>new Promise(resolve=>{
+  const server=createServer(t);
+  server.listen(0,'127.0.0.1',()=>resolve({server,url:'http://127.0.0.1:'+server.address().port}));
+});
+const account={name:'Test Reader',email:'reader@example.test',password:'a-strong-test-password'};
+const admin={email:'admin@example.test',password:'another-strong-test-password'};
+function client(url){
+  let cookie='';
+  return async(path,data)=>{
+    const options={headers:cookie?{cookie}:{}};
+    if(data!==undefined){
+      options.method='POST';
+      options.headers['content-type']='application/json';
+      options.body=JSON.stringify(data);
+    }
+    const response=await fetch(url+path,options);
+    const set=response.headers.get('set-cookie');
+    if(set)cookie=set.split(';')[0];
+    const type=response.headers.get('content-type')??'';
+    return {status:response.status,data:type.includes('application/json')?await response.json():await response.text()};
+  };
+}
+function ok(result,status=200){
+  assert.equal(result.status,status,JSON.stringify(result.data).slice(0,400));
+  return result.data;
+}
+test('imports authorised HTML, publishes chapters, discovers releases and syncs a reader account',async t=>{
+  let count=1;
+  const fixture=await origin((req,res)=>{
+    res.setHeader('content-type','text/html');
+    if(req.url==='/book'){
+      const chapters=Array.from({length:count},(_,i)=>`<a data-chapter="${i+1}" href="/chapters/${i+1}">Chapter ${i+1}</a>`);
+      return res.end('<html lang="en"><h1>The Lantern Archive</h1><p class="author">A. Bell</p><section class="summary">The town kept its memories in lanterns.</section><span class="genre">Fantasy</span><nav>'+chapters.join('')+'</nav></html>');
+    }
+    if(req.url?.startsWith('/chapters/')){
+      return res.end('<html lang="en"><h1>A Light in Fog</h1><main><p>The lantern in the rain was older than the house around it.</p><hr><blockquote><p>“You kept the watch,” she said.</p></blockquote><p>They found the letter behind the <em>clock</em> in the hallway.</p><script>doNotRender()</script></main></html>');
+    }
+    res.writeHead(404);res.end();
+  });
+  t.after(()=>fixture.server.close());
+  const app=await start({port:0,host:'127.0.0.1',RUNTIME:'test',DATABASE_PATH:':memory:',DEMO_DATA:'0',
+    TEST_SOURCE_ORIGINS:fixture.url,WORKER_ENABLED:'0',ADMIN_EMAIL:admin.email,ADMIN_PASSWORD:admin.password});
+  t.after(()=>app.close());
+  const editor=client(app.url), reader=client(app.url), otherDevice=client(app.url);
+  ok(await reader('/api/register',account));
+  ok(await reader('/api/admin/source',{}),403);
+  ok(await editor('/api/login',admin));
+  const cover=await readFile(new URL('../public/assets/jade.webp',import.meta.url));
+  const uploaded=ok(await editor('/api/admin/cover',{base64:cover.toString('base64')}));
+  const image=await fetch(app.url+uploaded.url);
+  assert.equal(image.headers.get('content-type'),'image/webp');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()),cover);
+  ok(await editor('/api/admin/source',{origin:fixture.url,name:'Authorised integration fixture',
+    adapter:'html',rights:'Original test fiction licensed by its author for this integration run.',enabled:true,
+    config:{title:'h1',author:'.author',summary:'.summary',genres:'.genre',chapters:'nav a',content:'main',chapterTitle:'h1'}}));
+  ok(await editor('/api/admin/import/preview',{url:'https://example.org/unknown'}),403);
+  const preview=ok(await editor('/api/admin/import/preview',{url:fixture.url+'/book'}));
+  assert.equal(preview.title,'The Lantern Archive');
+  assert.equal(preview.chapters.length,1);
+  const imported=ok(await editor('/api/admin/import/confirm',{ticket:preview.ticket,autoUpdate:true,autoPublish:true,pollMinutes:5}));
+  ok(await editor('/api/admin/import/preview',{url:fixture.url+'/book'}),409);
+  assert.equal(await tick(app.db,app.env),1);
+  const url='/novel/'+imported.slug;
+  const content=ok(await reader(url+'/chapter/1'));
+  assert.match(content,/<em>clock<\/em>/);
+  assert.match(content,/<blockquote>“You kept the watch,” she said.<\/blockquote>/);
+  assert.doesNotMatch(content,/doNotRender/);
+  const first=await app.db.first('SELECT id FROM chapters WHERE novel_id=? AND ordinal=1',imported.id);
+  ok(await reader('/api/library',{novel:imported.slug,following:true,status:'Reading',favorite:true}));
+  ok(await reader('/api/progress',{chapter:first.id,position:.62}));
+  ok(await reader('/api/bookmarks',{chapter:first.id,active:true,position:.62}));
+  ok(await reader('/api/preferences',{theme:'sepia',font:'sans',size:25,spacing:1.9,width:720}));
+  ok(await reader('/api/reviews',{novel:imported.slug,rating:5,body:'An excellent opening.'}));
+  ok(await reader('/api/comments',{chapter:first.id,body:'I liked the setting.'}));
+  ok(await reader('/api/reports',{kind:'translation',chapter:first.id,details:'Review our paragraph spacing.'}));
+  ok(await otherDevice('/api/login',account));
+  assert.match(ok(await otherDevice(url+'/chapter/1')),/data-position="0.62"/);
+  assert.match(ok(await otherDevice('/bookmarks')),/The Lantern Archive/);
+  assert.match(ok(await otherDevice('/library?list=Favourites')),/The Lantern Archive/);
+  assert.match(ok(await otherDevice(url)),/An excellent opening/);
+  count=2;
+  await app.db.run('UPDATE novels SET next_check=0 WHERE id=?',imported.id);
+  assert.equal(await tick(app.db,app.env),1);
+  assert.equal(await tick(app.db,app.env),1);
+  assert.match(ok(await otherDevice(url+'/chapter/2')),/A Light in Fog/);
+  assert.match(ok(await otherDevice('/notifications')),/Ch\. 2/);
+  ok(await reader('/api/notifications/read',{}));
+  assert.equal((await app.db.first('SELECT COUNT(*) count FROM chapters WHERE novel_id=?',imported.id)).count,2);
+  assert.match(ok(await editor('/admin/catalogue?novel='+imported.id)),/A Light in Fog/);
+  assert.match(ok(await editor('/admin/chapters?chapter='+first.id)),/Version history/);
+  assert.match(ok(await editor('/admin/moderation')),/Review our paragraph spacing/);
+  assert.match(ok(await reader('/sitemap.xml')),/the-lantern-archive\/chapter\/2/);
+  const csrf=await fetch(app.url+'/api/register',{method:'POST',headers:{origin:'https://example.org','content-type':'application/json'},body:JSON.stringify(account)});
+  assert.equal(csrf.status,403);
+});
+test('structural checks find omitted text, formatting changes and established terminology omissions',()=>{
+  const source=[{id:1,kind:'p',text:'Una frase con ⟪i⟫Mara⟪/i⟫.'},{id:2,kind:'break',text:''}];
+  assert.deepEqual(checkTranslation(source,[{id:1,text:'An opening with Mara.'}]).errors,['Block count mismatch.']);
+  const checked=checkTranslation(source,[{id:1,text:'An opening with Maia.'},{id:2,text:''}],{glossary:[{original:'Mara',english:'Mara'}]});
+  assert.match(checked.errors.join(' '),/Formatting markers changed/);
+  assert.match(checked.warnings.join(' '),/Glossary term missing/);
+  assert.equal(language('雨がやむまで、彼は橋の下で待った。'),'ja');
+  assert.equal(language('문을 열자 작은 새 한 마리가 날아왔다.'),'ko');
+  assert.equal(language('山把钟还给了村子，村长站在桥上没有说话。'),'zh');
+});
+test('real OpenAI-compatible model translates an authorised foreign-language novel end to end',
+  {skip:!process.env.TEST_REAL_TRANSLATION_URL},async t=>{
+    const fixture=await origin((req,res)=>{
+      res.setHeader('content-type','application/json');
+      const payload=req.url==='/book'?{
+        title:'The Small Bell',original:'La pequeña campana',author:'Inkveil integration fixture',language:'es',
+        summary:'Un relato original autorizado sobre una campana al amanecer.',chapters:[{ordinal:1,key:'first',title:'La campana',url:'/chapter/1'}]
+      }:req.url==='/chapter/1'?{title:'La campana',language:'es',blocks:[
+        'Al amanecer, Elena encontró una pequeña campana bajo el puente. El río estaba tranquilo.',
+        '«Volveré mañana», dijo Elena. Luego cerró la puerta y se fue a casa.'
+      ]}:null;
+      res.statusCode=payload?200:404;
+      res.end(JSON.stringify(payload));
+    });
+    t.after(()=>fixture.server.close());
+    const app=await start({port:0,host:'127.0.0.1',RUNTIME:'test',DATABASE_PATH:':memory:',DEMO_DATA:'0',WORKER_ENABLED:'0',
+      TEST_SOURCE_ORIGINS:fixture.url,ADMIN_EMAIL:admin.email,ADMIN_PASSWORD:admin.password,
+      TRANSLATION_API_URL:process.env.TEST_REAL_TRANSLATION_URL,TRANSLATION_MODEL:process.env.TEST_REAL_TRANSLATION_MODEL||'qwen',
+      TRANSLATION_TIMEOUT_SECONDS:'150',TRANSLATION_JSON_MODE:'schema'});
+    t.after(()=>app.close());
+    const editor=client(app.url);
+    ok(await editor('/api/login',admin));
+    ok(await editor('/api/admin/source',{origin:fixture.url,name:'Original Spanish fixture',adapter:'manifest',
+      rights:'Original authorised test fiction created for this test.',enabled:true}));
+    const p=ok(await editor('/api/admin/import/preview',{url:fixture.url+'/book'}));
+    const result=ok(await editor('/api/admin/import/confirm',{ticket:p.ticket,autoPublish:false}));
+    const processed=await tick(app.db,app.env);
+    assert.equal(processed,1);
+    const job=await app.db.first('SELECT status,error FROM jobs WHERE novel_id=?',result.id);
+    assert.equal(job.status,'done',job.error);
+    const version=await app.db.first('SELECT v.* FROM versions v JOIN chapters c ON c.id=v.chapter_id WHERE c.novel_id=?',result.id);
+    const blocks=JSON.parse(version.blocks);
+    assert.equal(blocks.length,2);
+    assert.match(blocks[0].text,/Elena.*bell|bell.*Elena/i);
+    assert.match(blocks[1].text,/tomorrow/i);
+    assert.match(blocks[1].text,/home/i);
+    assert.equal(JSON.parse(version.checks).errors.length,0);
+    assert.ok((await app.db.first("SELECT COUNT(*) count FROM usage WHERE state='billed'")).count>0);
+    if(/campana/i.test(version.title))assert.match(JSON.parse(version.checks).warnings.join(' '),/chapter title/i);
+    ok(await editor('/api/admin/chapter/edit',{chapter:version.chapter_id,title:'The Bell',blocks:JSON.stringify(blocks)}));
+    const edited=await app.db.first("SELECT id FROM versions WHERE chapter_id=? AND model='Manual edit'",version.chapter_id);
+    ok(await editor('/api/admin/chapter/publish',{chapter:version.chapter_id,version:edited.id}));
+    assert.match(ok(await editor('/novel/'+result.slug+'/chapter/1')),/<h1>The Bell<\/h1>/);
+    t.diagnostic('Model title: '+version.title+'. Reviewed title: The Bell.');
+    t.diagnostic(blocks.map(b=>b.text).join(' '));
+  });

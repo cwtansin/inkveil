@@ -1,0 +1,10 @@
+node_modules/
+data/
+dist/
+.env
+.env.*
+!.env.example
+*.tgz
+.openai/*.local.json
+
+public/assets/inkveil-source.zip

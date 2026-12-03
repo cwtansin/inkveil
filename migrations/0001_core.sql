@@ -1,0 +1,116 @@
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, password TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'reader', disabled INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
+CREATE TABLE IF NOT EXISTS rate_limits (
+  bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sources (
+  id TEXT PRIMARY KEY, origin TEXT NOT NULL UNIQUE, adapter TEXT NOT NULL, config TEXT NOT NULL,
+  name TEXT NOT NULL, rights TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+  checked INTEGER, health TEXT
+);
+CREATE TABLE IF NOT EXISTS novels (
+  id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, source_id TEXT REFERENCES sources(id), source_url TEXT UNIQUE,
+  title TEXT NOT NULL, original TEXT NOT NULL DEFAULT '', aliases TEXT NOT NULL DEFAULT '[]', author TEXT NOT NULL,
+  summary TEXT NOT NULL, language TEXT NOT NULL, genres TEXT NOT NULL DEFAULT '[]', tags TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'Ongoing', cover TEXT NOT NULL DEFAULT '', rights TEXT NOT NULL,
+  featured INTEGER NOT NULL DEFAULT 0, demo INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL, updated INTEGER NOT NULL, next_check INTEGER, poll_minutes INTEGER NOT NULL DEFAULT 60,
+  auto_update INTEGER NOT NULL DEFAULT 1, auto_publish INTEGER NOT NULL DEFAULT 0,
+  sync_state TEXT, memory TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS novels_visible_updated ON novels(hidden, updated DESC);
+CREATE INDEX IF NOT EXISTS novels_next_check ON novels(next_check) WHERE auto_update=1 AND hidden=0;
+CREATE TABLE IF NOT EXISTS chapters (
+  id TEXT PRIMARY KEY, novel_id TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL CHECK (ordinal > 0), title TEXT NOT NULL, source_title TEXT NOT NULL,
+  source_key TEXT NOT NULL, source_url TEXT, source_digest TEXT, source_text TEXT,
+  state TEXT NOT NULL DEFAULT 'queued', published_version TEXT, published INTEGER,
+  publish_after INTEGER, views INTEGER NOT NULL DEFAULT 0, UNIQUE(novel_id, ordinal), UNIQUE(novel_id, source_key)
+);
+CREATE INDEX IF NOT EXISTS chapters_public ON chapters(published DESC) WHERE published_version IS NOT NULL;
+CREATE TABLE IF NOT EXISTS versions (
+  id TEXT PRIMARY KEY, chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+  title TEXT NOT NULL, blocks TEXT NOT NULL, model TEXT NOT NULL, checks TEXT NOT NULL,
+  source_digest TEXT, created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS versions_history ON versions(chapter_id, created DESC);
+CREATE TABLE IF NOT EXISTS glossary (
+  novel_id TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE, original TEXT NOT NULL,
+  english TEXT NOT NULL, kind TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', locked INTEGER NOT NULL DEFAULT 0,
+  updated INTEGER NOT NULL, PRIMARY KEY(novel_id, original)
+);
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY, novel_id TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+  chapter_id TEXT UNIQUE REFERENCES chapters(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('translate','sync')), status TEXT NOT NULL,
+  priority INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, ready INTEGER NOT NULL,
+  lease_until INTEGER, lease_token TEXT, error TEXT, force INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS jobs_queue ON jobs(status, ready, priority DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS jobs_sync ON jobs(novel_id) WHERE kind='sync';
+CREATE TABLE IF NOT EXISTS translation_cache (
+  hash TEXT PRIMARY KEY, payload TEXT NOT NULL, created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS usage (
+  id TEXT PRIMARY KEY, job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL, model TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_micro INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_period ON usage(created);
+CREATE TABLE IF NOT EXISTS previews (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE, url TEXT NOT NULL, payload TEXT NOT NULL,
+  expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS library (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, novel_id TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT '', favorite INTEGER NOT NULL DEFAULT 0, following INTEGER NOT NULL DEFAULT 0,
+  updated INTEGER NOT NULL, PRIMARY KEY(user_id, novel_id)
+);
+CREATE TABLE IF NOT EXISTS progress (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+  position REAL NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(user_id, chapter_id)
+);
+CREATE INDEX IF NOT EXISTS progress_recent ON progress(user_id, updated DESC);
+CREATE TABLE IF NOT EXISTS bookmarks (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+  position REAL NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(user_id, chapter_id)
+);
+CREATE TABLE IF NOT EXISTS preferences (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reviews (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  novel_id TEXT NOT NULL REFERENCES novels(id) ON DELETE CASCADE, rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
+  body TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, UNIQUE(user_id, novel_id)
+);
+CREATE TABLE IF NOT EXISTS comments (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE, body TEXT NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notifications (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE, created INTEGER NOT NULL,
+  seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,chapter_id)
+);
+CREATE TABLE IF NOT EXISTS reports (
+  id TEXT PRIMARY KEY, user_id TEXT REFERENCES users(id) ON DELETE SET NULL, novel_id TEXT REFERENCES novels(id) ON DELETE SET NULL,
+  chapter_id TEXT REFERENCES chapters(id) ON DELETE SET NULL, kind TEXT NOT NULL, details TEXT NOT NULL,
+  contact TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+  id TEXT PRIMARY KEY, level TEXT NOT NULL, category TEXT NOT NULL, message TEXT NOT NULL, created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reading_metrics (
+  day TEXT NOT NULL, chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+  views INTEGER NOT NULL, PRIMARY KEY(day, chapter_id)
+);

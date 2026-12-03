@@ -1,0 +1,9 @@
+# Inkveil architecture
+
+Inkveil uses server-rendered HTML, progressively enhanced browser modules and a small shared Web API backend. This keeps book and chapter URLs directly indexable without hydration overhead. Node 24 and SQLite are the self-hosted default. A Worker build uses the same request handlers with D1, where supported. A single relational store holds catalogue, chapter versions, queues, rights records, reader state and cost accounting. The Node process runs a timed queue poll and makes consistent snapshots. A hosted Worker needs a separately configured periodic trigger.
+
+An adapter turns an authorised catalogue URL into metadata and a stable, ordered list of chapter identifiers. Source routes only connect to server-configured origins. A preview ticket persists the exact manifest reviewed before import. Import and chapter discovery use unique identities and idempotent writes. The worker leases durable jobs, retries recoverable failures and publishes only after structural verification and the configured editorial gate. Chapter versions are immutable.
+
+Translation takes numbered text blocks, a bounded summary, and relevant terminology. An OpenAI-compatible endpoint can point to a commercial API or a locally served instruction model. Translation retries reuse cached blocks where available. Usage accounting reserves an estimated admission cost before calls, then records reported token use. A paragraph count check detects omitted blocks. Editorial review is available for meaning, style and structural issues requiring human judgement.
+
+Reader data stays device-local for guests. Signed-in state is stored transactionally per account and remains available on other devices. Source boundaries, personal data and operational controls are enforced server side. There is no dynamic browser scripting from a source or translation response.

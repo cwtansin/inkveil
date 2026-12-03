@@ -1,0 +1,13 @@
+*
+!package.json
+!package-lock.json
+!src
+!src/**
+!public
+!public/**
+!migrations
+!migrations/**
+!scripts
+!scripts/**
+
+public/assets/inkveil-source.zip

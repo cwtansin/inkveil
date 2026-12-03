@@ -1,0 +1,29 @@
+{
+  "name": "inkveil",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env src/node.mjs",
+    "start": "node --env-file-if-exists=.env src/node.mjs",
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:sites": "npm run build && node --test test/sites-package.mjs",
+    "backup": "node --env-file-if-exists=.env scripts/backup.mjs",
+    "admin": "node --env-file-if-exists=.env scripts/admin.mjs"
+  },
+  "dependencies": {
+    "css-select": "^5.2.2",
+    "domutils": "^3.2.2",
+    "franc-min": "^6.2.0",
+    "htmlparser2": "^10.1.0",
+    "ipaddr.js": "^2.5.0",
+    "undici": "^8.14.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12"
+  }
+}
