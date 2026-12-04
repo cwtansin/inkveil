@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { readFile } from 'node:fs/promises';
 import { start } from '../src/node.mjs';
 import { repairFanqieDraftOrder, tick } from '../src/jobs.mjs';
@@ -9,6 +10,7 @@ import { catalogue, extractChapter, language } from '../src/sources.mjs';
 import { htmlChapter } from '../src/auto-source.mjs';
 import { database } from '../src/db.mjs';
 import { sqlite } from '../src/sqlite.mjs';
+import { geminiKeyRecord, geminiModel } from '../src/gemini.mjs';
 
 const origin=t=>new Promise(resolve=>{
   const server=createServer(t);
@@ -256,6 +258,80 @@ test('uses the Fanqie directory order and repairs untouched saved chapter positi
   assert.equal(await repairFanqieDraftOrder(db,env,novel),null);
   assert.deepEqual(await positions(),['chapter-1','chapter-2','chapter-3','chapter-4']);
   assert.equal(await repairFanqieDraftOrder(db,env,novel),null);
+});
+test('connects a Gemini key securely and translates, reviews and publishes a Chinese chapter',async t=>{
+  const fixture=await origin((req,res)=>{
+    res.setHeader('content-type','application/json');
+    res.end(JSON.stringify({title:'晨雾',author:'Test Author',language:'zh',
+      chapters:[{ordinal:1,key:'first',title:'清晨',url:'/chapter/1'}]}));
+  });
+  t.after(()=>fixture.server.close());
+  const fixtureKey='test_Google_key_for_inkveil_fixture';
+  const requests=[];
+  const app=await start({port:0,host:'127.0.0.1',RUNTIME:'test',DATABASE_PATH:':memory:',DEMO_DATA:'0',WORKER_ENABLED:'0',
+    TEST_SOURCE_ORIGINS:fixture.url,ADMIN_EMAIL:admin.email,ADMIN_PASSWORD:admin.password,
+    GEMINI_API_KEY:'',GEMINI_MODEL:geminiModel,TRANSLATION_CREDENTIAL_SECRET:'cd'.repeat(32),
+    translationFetch:async (url,init)=>{
+      requests.push({url:String(url),init});
+      const key=init.headers['x-goog-api-key'];
+      if(key!==fixtureKey)return new Response(null,{status:403});
+      if(!init.body)return Response.json({supportedGenerationMethods:['generateContent']});
+      return Response.json({
+        candidates:[{finishReason:'STOP',content:{parts:[{thought:true,text:'Private model reasoning'},
+          {text:JSON.stringify({title:'Dawn',blocks:[{id:1,text:'The mist rolled in from the river.'}],
+            terms:[],memory:'The river is shrouded in early morning mist.'})}]}}],
+        usageMetadata:{promptTokenCount:600,candidatesTokenCount:90,thoughtsTokenCount:10}
+      });
+    }
+  });
+  t.after(()=>app.close());
+  const editor=client(app.url), reader=client(app.url);
+  ok(await editor('/api/login',admin));
+  ok(await reader('/api/register',account));
+  const connect='/api/admin/translation/gemini/connect';
+  assert.match(ok(await editor('/admin/settings')),/Check &amp; connect Google/);
+  ok(await reader(connect,{apiKey:fixtureKey}),403);
+  assert.equal(requests.length,0);
+  const invalid=ok(await editor(connect,{apiKey:'fixture_wrong_key_1234567'}),422);
+  assert.match(invalid.error,/Google rejected the key/);
+  assert.equal(await app.db.first('SELECT value FROM settings WHERE key=?',geminiKeyRecord),null);
+  ok(await editor(connect,{apiKey:fixtureKey}));
+  const stored=await app.db.first('SELECT value FROM settings WHERE key=?',geminiKeyRecord);
+  assert.match(stored.value,/^[a-f\d]{24}\.[a-f\d]+$/);
+  assert.doesNotMatch(stored.value,new RegExp(fixtureKey));
+  const ui=ok(await editor('/admin/settings'));
+  assert.match(ui,/Active provider/);
+  assert.doesNotMatch(ui,new RegExp(fixtureKey));
+  const preview=ok(await editor('/api/admin/import/preview',{url:fixture.url+'/book'}));
+  const imported=ok(await editor('/api/admin/import/confirm',{ticket:preview.ticket}));
+  const chapter=await app.db.first('SELECT id FROM chapters WHERE novel_id=?',imported.id);
+  ok(await editor('/api/admin/chapter/text',{
+    chapter:chapter.id,textKind:'original',title:'清晨',text:'晨雾从江面慢慢漫来，沿着河岸笼罩了整座村庄。'
+  }));
+  ok(await editor('/api/admin/chapter/translate',{chapter:chapter.id}));
+  let job;
+  for(let attempt=0;attempt<50;attempt++){
+    job=await app.db.first('SELECT status,error FROM jobs WHERE chapter_id=?',chapter.id);
+    if(['done','failed'].includes(job.status))break;
+    await delay(20);
+  }
+  assert.equal(job.status,'done',job.error);
+  const generation=requests.at(-1);
+  assert.equal(generation.url,'https://generativelanguage.googleapis.com/v1beta/models/'+geminiModel+':generateContent');
+  assert.equal(generation.init.headers['x-goog-api-key'],fixtureKey);
+  const payload=JSON.parse(generation.init.body);
+  assert.equal(payload.generationConfig.responseMimeType,'application/json');
+  assert.match(payload.contents[0].parts[0].text,/晨雾从江面/);
+  const version=await app.db.first('SELECT id,title,model FROM versions WHERE chapter_id=?',chapter.id);
+  assert.equal(version.model,geminiModel);
+  assert.equal(version.title,'Dawn');
+  const usage=await app.db.first('SELECT input_tokens,output_tokens,cost_micro FROM usage');
+  assert.deepEqual({...usage},{input_tokens:600,output_tokens:100,cost_micro:430});
+  ok(await editor('/api/admin/chapter/publish',{chapter:chapter.id,version:version.id}));
+  assert.match(ok(await reader('/novel/'+imported.slug+'/chapter/1')),/The mist rolled in from the river/);
+  ok(await editor('/api/admin/translation/gemini/disconnect',{}));
+  assert.equal(await app.db.first('SELECT value FROM settings WHERE key=?',geminiKeyRecord),null);
+  assert.match(ok(await editor('/admin/settings')),/Check &amp; connect Google/);
 });
 test('real OpenAI-compatible model translates an authorised foreign-language novel end to end',
   {skip:!process.env.TEST_REAL_TRANSLATION_URL},async t=>{

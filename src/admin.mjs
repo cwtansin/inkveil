@@ -3,6 +3,7 @@ import { event, settings, bookShape } from './db.mjs';
 import { blocksOf, isFanqie, language, normalizeSource, previewImport } from './sources.mjs';
 import { publish, confirmImport, queueSync, repairFanqieDraftOrder, tick } from './jobs.mjs';
 import { providers, checkTranslation, translationConnection } from './translate.mjs';
+import { checkGeminiKey, encryptedGeminiKey, geminiKeyRecord, geminiKeyStorage, geminiModelName, geminiProvider } from './gemini.mjs';
 import { isSiteOwnerAccount } from './auth.mjs';
 
 const requiredText=(value,label,max=250)=>requireValue(s(value,max),label+' is required.');
@@ -150,7 +151,7 @@ export async function adminMutation(path, db, env, user, input) {
       const source=await find(db,'sources',novel.source_id);
       if(!source.enabled)throw new AppError('Enable this source under Sources first.');
       const original=parse(ch.source_text);
-      if(!['en','und'].includes(original?.language||novel.language)&&!translationConnection(env,await settings(db))){
+      if(!['en','und'].includes(original?.language||novel.language)&&!await translationConnection(db,env,await settings(db))){
         throw new AppError('Connect a translation provider under Translation settings first. You can also save an English draft on this page.',409);
       }
       const time=now();
@@ -238,10 +239,33 @@ export async function adminMutation(path, db, env, user, input) {
         s(input.kind,50)||'Term',s(input.notes,500),Number(truth(input.locked)),now());
       return {message:'Glossary updated.'};
     }
+    case 'translation/gemini/connect':{
+      if(env.GEMINI_API_KEY?.trim())throw new AppError('This deployment manages the Gemini key in its server environment.',409);
+      if(!geminiKeyStorage(env))throw new AppError('Configure secure key storage on the server first.',503);
+      const cfg=await settings(db);
+      const switching=cfg.provider!==geminiProvider;
+      const model=(!switching&&cfg.model)||providers(env)[geminiProvider].model;
+      const key=typeof input.apiKey==='string'?input.apiKey.trim():'';
+      await checkGeminiKey(env,key,model);
+      const update=switching?{provider:geminiProvider,model:'',inputRate:0,outputRate:0}:{provider:geminiProvider};
+      await db.batch([
+        ["INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+          geminiKeyRecord,await encryptedGeminiKey(env,key)],
+        [`INSERT INTO settings VALUES ('settings',?)
+          ON CONFLICT(key) DO UPDATE SET value=json_patch(settings.value,excluded.value)`,JSON.stringify(update)]
+      ]);
+      return {message:'Google Gemini is connected.'};
+    }
+    case 'translation/gemini/disconnect':{
+      await db.run('DELETE FROM settings WHERE key=?',geminiKeyRecord);
+      return {message:'Gemini key removed.'};
+    }
     case 'settings':{
       const provider=s(input.provider,40)||'default';
-      if(!providers(env)[provider])throw new AppError('Choose a server-configured provider.');
-      const config={provider,model:s(input.model,100),prompt:s(input.prompt,8000),
+      if(!Object.hasOwn(providers(env),provider))throw new AppError('Choose a server-configured provider.');
+      const model=s(input.model,100);
+      if(provider===geminiProvider&&model&&!geminiModelName(model))throw new AppError('Enter a valid Gemini model name, or leave the model blank.');
+      const config={provider,model,prompt:s(input.prompt,8000),
         daily:clamp(input.daily,0,1000000),monthly:clamp(input.monthly,0,10000000),
         inputRate:clamp(input.inputRate,0,1000000),outputRate:clamp(input.outputRate,0,1000000),
         maxOutputTokens:Math.round(clamp(input.maxOutputTokens,512,16000)),
@@ -304,7 +328,7 @@ export async function adminData(db,env,url,section){
       settings(db)
     ]);
     return {...base,novel,chapters,progress,next,fanqieStart,fanqie:isFanqie(novel.source_url),
-      translationReady:Boolean(translationConnection(env,config))};
+      translationReady:Boolean(await translationConnection(db,env,config))};
   }
   if(section==='chapters'){
     const ch=await find(db,'chapters',chapter);
@@ -314,7 +338,7 @@ export async function adminData(db,env,url,section){
     const version=versionId?await db.first('SELECT * FROM versions WHERE id=? AND chapter_id=?',versionId,ch.id):null;
     return {...base,ch,novel,version,versions,fanqie:isFanqie(ch.source_url),
       job:await db.first('SELECT status,error FROM jobs WHERE chapter_id=?',ch.id),
-      translationReady:Boolean(translationConnection(env,await settings(db)))};
+      translationReady:Boolean(await translationConnection(db,env,await settings(db)))};
   }
   if(section==='jobs'){
     const status=s(url.searchParams.get('status'),20);
@@ -328,11 +352,15 @@ export async function adminData(db,env,url,section){
   }
   if(section==='settings'){
     const config=await settings(db);
+    const choices=providers(env);
+    const options=await Promise.all(Object.keys(choices).map(async name=>({
+      name,available:Boolean(await translationConnection(db,env,{provider:name,model:name===config.provider?config.model:''}))
+    })));
     return {...base,config,managed:env.RUNTIME==='worker',
-      translationReady:Boolean(translationConnection(env,config)),
-      providers:Object.keys(providers(env)).map(name=>({name,available:Boolean(translationConnection(env,{
-        provider:name,model:name===config.provider?config.model:''
-      }))}))};
+      translationReady:options.find(option=>option.name===config.provider)?.available,
+      providers:options,gemini:{available:options.find(option=>option.name===geminiProvider).available,
+        active:config.provider===geminiProvider,storage:geminiKeyStorage(env),
+        environment:Boolean(env.GEMINI_API_KEY?.trim()),model:(config.provider===geminiProvider&&config.model)||choices[geminiProvider].model}};
   }
   if(section==='people'){
     return {...base, users:await db.all('SELECT id,email,name,role,disabled,created FROM users ORDER BY created DESC LIMIT 51 OFFSET ?',offset)};

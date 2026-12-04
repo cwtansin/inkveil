@@ -38,6 +38,16 @@ D1's managed backups and point-in-time restore are controlled by the database pr
 
 On an owner-private ChatGPT Site, set `SITES_OWNER_EMAIL` in the Site's runtime settings to the email of the verified owner, then redeploy. Open `/admin` while signed in with that ChatGPT account. The first visit creates a passwordless Inkveil administrator linked to the Site's verified identity. Administrators can manage separate Inkveil accounts under **Admin → Users**. Manage owner access in ChatGPT Sites.
 
+## Connect Google Gemini
+
+1. In [Google AI Studio](https://aistudio.google.com/apikey), sign in, choose **Create API key**, then select or create a Google project and copy the key.
+2. Open Inkveil and go to **Admin → Translation settings → Google Gemini**. Paste the key and select **Check & connect Google**. Inkveil confirms that Google recognises the key and model, stores the key encrypted and selects Google Gemini.
+3. Open a saved chapter. If its source text is inaccessible or encoded, use **Add chapter text** to paste your readable original or upload a UTF-8 `.txt` and save it. Select **Translate this chapter**, then review and publish the English draft.
+
+Self-hosted installations can set a Gemini key as the server secret `GEMINI_API_KEY` and select **Google Gemini** in Translation settings. To enable in-app key entry, set the server secret `TRANSLATION_CREDENTIAL_SECRET` to the 64 hex characters from `openssl rand -hex 32`, then restart or redeploy. Back up this secret separately from the database. If it is replaced, enter the Gemini key again. The environment key takes precedence.
+
+The default model is Gemini 3.5 Flash-Lite. Inkveil estimates spending using Google's standard paid rates and applies your configured daily and monthly limits. Free-tier eligibility, quotas and actual billing depend on your Google project. Set the provider prices manually when using another model. See [Google's Gemini API pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite).
+
 For self-hosted installations, run `npm run admin` with the production database path and choose the administrator's email, name and password. Use the normal Inkveil sign-in page for that account.
 
 ## Backups and upgrades

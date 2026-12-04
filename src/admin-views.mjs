@@ -2,6 +2,7 @@ import { layout } from './views.mjs';
 import { icon } from './icons.mjs';
 import { cleanUrl, esc as e, when, since, parse, languageName, LANGUAGES } from './core.mjs';
 import { isSiteOwnerAccount } from './auth.mjs';
+import { geminiProvider } from './gemini.mjs';
 
 const sections={overview:'Overview',import:'Import',sources:'Sources',catalogue:'Catalogue',jobs:'Queue',glossary:'Glossary',settings:'Translation settings',moderation:'Moderation',people:'Users',activity:'Activity & costs'};
 const hidden=(name,value)=>`<input type="hidden" name="${name}" value="${e(value)}">`;
@@ -186,14 +187,34 @@ function glossaryView(ctx,data){
 }
 function configView(data){
   const c=data.config;
-  return `<section id="translation-connection" class="form-card">${heading('Automatic translation')}
-  <p>${data.translationReady?'Translation settings are in place.':'Connect a translation provider to translate imported chapters.'}</p>
+  const google=data.gemini;
+  const checked=google.available?(google.active?'Active provider':'Key saved. Select Google Gemini below to make it active.'):
+    'Connect a Google AI Studio key to translate chapter text.';
+  const keyForm=google.environment?message('This API key is managed in the server’s GEMINI_API_KEY setting.'):
+    google.storage?action('translation/gemini/connect',
+      input(google.available?'Replacement Gemini API key':'Gemini API key','apiKey','','password',
+        'required maxlength="300" autocomplete="off" autocapitalize="none" spellcheck="false"')+
+      '<p class="notice-error" data-form-error role="alert" hidden></p>'+
+      button(google.available?'Check &amp; replace key':'Check &amp; connect Google'),'form-stack',
+      'method="post" action="/api/admin/translation/gemini/connect"'):
+      message('Set GEMINI_API_KEY in the server environment to connect Google. Set TRANSLATION_CREDENTIAL_SECRET to enable key entry here.');
+  return `<section id="translation-connection" class="form-card form-stack">${heading('Google Gemini')}
+  <p>${e(checked)}</p>${google.available?`<p class="muted">Model <code>${e(google.model)}</code></p>`:''}
+  ${!google.environment&&google.storage?`<p>Sign in to Google AI Studio, choose <strong>Create API key</strong>, and paste the key below.</p>
+    <p><a class="text-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Get a Gemini API key</a></p>`:''}
+  ${keyForm}
+  ${google.available&&!google.environment?action('translation/gemini/disconnect',button('Disconnect Google','soft'),
+    'inline-form','method="post" action="/api/admin/translation/gemini/disconnect"'):''}
+  </section>
+  <details class="admin-detail"><summary>Set up another translation provider</summary>
+  <p>${data.translationReady?'The selected provider is configured.':'Choose a translation provider to translate imported chapters.'}</p>
   <ol><li>${data.managed?`Open <a class="text-link" href="https://chatgpt.com/sites" target="_blank" rel="noopener noreferrer">ChatGPT Sites</a>, select Inkveil, and open its environment settings.`:'Open the server environment or the app’s .env file.'}</li>
   <li>Add <code>TRANSLATION_API_URL</code> and <code>TRANSLATION_MODEL</code> using the endpoint and model given by your provider.</li>
   <li>If your provider requires a key, save it as the secret <code>TRANSLATION_API_KEY</code>.</li>
   <li>${data.managed?'Deploy Inkveil with those settings.':'Restart Inkveil.'} Return to your chapter and select <strong>Translate this chapter</strong>.</li></ol>
-  </section>
-  ${form('settings',select('Provider','provider',data.providers.map(p=>[p.name,p.name+' · '+(p.available?'configured':'setup required')]),c.provider)+
+  </details>
+  ${form('settings',select('Provider','provider',data.providers.map(p=>[p.name,
+    (p.name===geminiProvider?'Google Gemini':p.name==='default'?'OpenAI-compatible API':p.name)+' · '+(p.available?'configured':'setup required')]),c.provider)+
   input('Model override','model',c.model)+textarea('Editorial prompt','prompt',c.prompt,6)+
   input('Maximum output tokens per request','maxOutputTokens',c.maxOutputTokens,'number','min="512" max="16000"')+
   input('Input price (USD per million tokens)','inputRate',c.inputRate,'number','min="0" step="any"')+
