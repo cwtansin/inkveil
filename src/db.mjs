@@ -15,9 +15,9 @@ export const defaults = {
   comments: true, discovery: true, maxOutputTokens: 4096, provider: 'default',
   hideDemo: false
 };
-export async function settings(db) {
+export async function settings(db, env = {}) {
   const row = await db.first("SELECT value FROM settings WHERE key='settings'");
-  return { ...defaults, ...parse(row?.value, {}) };
+  return { ...defaults, provider:env.TRANSLATION_PROVIDER||defaults.provider, ...parse(row?.value, {}) };
 }
 export const event = (db, level, category, message) => db.run(
   'INSERT INTO events VALUES (?,?,?,?,?)', id(), level, category, String(message).slice(0,800), now()

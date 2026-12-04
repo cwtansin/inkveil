@@ -178,7 +178,7 @@ async function translateJob(db,env,job,novel,source,config) {
 }
 export async function tick(db,env,{maxJobs=1,maintenance=true,chapterId=null}={}) {
   const time=now();
-  const config=await settings(db);
+  const config=await settings(db,env);
   const translationAvailable=Boolean(await translationConnection(db,env,config));
   if(maintenance) {
     await db.batch([

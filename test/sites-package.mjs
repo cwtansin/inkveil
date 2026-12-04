@@ -49,8 +49,8 @@ test('Sites can initialise an empty database from the published package',async t
     'oai-authenticated-user-full-name':'Library%20Owner',
     'oai-authenticated-user-full-name-encoding':'percent-encoded-utf-8'
   };
-  const ownerRequest=(path,headers={},origin=site,init={})=>worker.fetch(
-    new Request(origin+path,{headers,...init}),{DB:database,SITES_OWNER_EMAIL:ownerEmail},context);
+  const ownerRequest=(path,headers={},origin=site,init={},env={})=>worker.fetch(
+    new Request(origin+path,{headers,...init}),{DB:database,SITES_OWNER_EMAIL:ownerEmail,...env},context);
   assert.equal((await ownerRequest('/admin')).status,303);
   assert.equal((await ownerRequest('/admin',{'oai-authenticated-user-email':ownerEmail})).status,303);
   assert.equal((await ownerRequest('/admin',{...ownerIdentity,'oai-authenticated-user-email':'visitor@example.test'})).status,303);
@@ -70,6 +70,16 @@ test('Sites can initialise an empty database from the published package',async t
   const owner=raw.prepare("SELECT id,email FROM users WHERE role='admin'").get();
   assert.ok(owner);
   assert.equal(raw.prepare("SELECT COUNT(*) total FROM users WHERE role='admin'").get().total,1);
+  const geminiEnvironment={TRANSLATION_PROVIDER:'google-gemini',GEMINI_API_KEY:'fixture_gemini_key_for_hosting_test'};
+  const translationSettings=()=>ownerRequest('/admin/settings',ownerIdentity,site,{},geminiEnvironment);
+  const provider=await translationSettings();
+  assert.equal(provider.status,200);
+  const content=await provider.text();
+  assert.match(content,/Active provider/);
+  assert.match(content,/value="google-gemini" selected/);
+  assert.doesNotMatch(content,/fixture_gemini_key_for_hosting_test/);
+  raw.prepare("INSERT INTO settings VALUES ('settings', ?)").run(JSON.stringify({provider:'default'}));
+  assert.match(await (await translationSettings()).text(),/value="default" selected/);
   const passwordAttempt=await ownerRequest('/api/login',{'Content-Type':'application/json'},site,{
     method:'POST',body:JSON.stringify({email:owner.email,password:'a candidate password'})
   });

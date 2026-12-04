@@ -267,7 +267,7 @@ async function sitemap(db,ctx){
   return new Response(head+'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+urls.map(p=>'<url><loc>'+esc(base+p)+'</loc></url>').join('')+'</urlset>',{headers:{'Content-Type':'application/xml'}});
 }
 async function route(db,env,ctx,request){
-  const path=ctx.path, config=await settings(db);
+  const path=ctx.path, config=await settings(db,env);
   if(path==='/api/ops/tick'){
     if(request.method!=='POST'||!env.WORKER_SECRET||env.WORKER_SECRET.length<24 ||
       !equalSecret(request.headers.get('authorization'),'Bearer '+env.WORKER_SECRET))throw new AppError('Not found.',404);

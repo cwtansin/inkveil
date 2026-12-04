@@ -151,7 +151,7 @@ export async function adminMutation(path, db, env, user, input) {
       const source=await find(db,'sources',novel.source_id);
       if(!source.enabled)throw new AppError('Enable this source under Sources first.');
       const original=parse(ch.source_text);
-      if(!['en','und'].includes(original?.language||novel.language)&&!await translationConnection(db,env,await settings(db))){
+      if(!['en','und'].includes(original?.language||novel.language)&&!await translationConnection(db,env,await settings(db,env))){
         throw new AppError('Connect a translation provider under Translation settings first. You can also save an English draft on this page.',409);
       }
       const time=now();
@@ -242,7 +242,7 @@ export async function adminMutation(path, db, env, user, input) {
     case 'translation/gemini/connect':{
       if(env.GEMINI_API_KEY?.trim())throw new AppError('This deployment manages the Gemini key in its server environment.',409);
       if(!geminiKeyStorage(env))throw new AppError('Configure secure key storage on the server first.',503);
-      const cfg=await settings(db);
+      const cfg=await settings(db,env);
       const switching=cfg.provider!==geminiProvider;
       const model=(!switching&&cfg.model)||providers(env)[geminiProvider].model;
       const key=typeof input.apiKey==='string'?input.apiKey.trim():'';
@@ -325,7 +325,7 @@ export async function adminData(db,env,url,section){
       db.first(`SELECT COUNT(*) AS chapters,COUNT(c.published_version) AS published,
         COALESCE(SUM(j.status='failed'),0) AS failed FROM chapters c LEFT JOIN jobs j ON j.chapter_id=c.id WHERE c.novel_id=?`,novel.id),
       db.first('SELECT id,ordinal FROM chapters WHERE novel_id=? AND published_version IS NULL ORDER BY ordinal LIMIT 1',novel.id),
-      settings(db)
+      settings(db,env)
     ]);
     return {...base,novel,chapters,progress,next,fanqieStart,fanqie:isFanqie(novel.source_url),
       translationReady:Boolean(await translationConnection(db,env,config))};
@@ -338,7 +338,7 @@ export async function adminData(db,env,url,section){
     const version=versionId?await db.first('SELECT * FROM versions WHERE id=? AND chapter_id=?',versionId,ch.id):null;
     return {...base,ch,novel,version,versions,fanqie:isFanqie(ch.source_url),
       job:await db.first('SELECT status,error FROM jobs WHERE chapter_id=?',ch.id),
-      translationReady:Boolean(await translationConnection(db,env,await settings(db)))};
+      translationReady:Boolean(await translationConnection(db,env,await settings(db,env)))};
   }
   if(section==='jobs'){
     const status=s(url.searchParams.get('status'),20);
@@ -351,7 +351,7 @@ export async function adminData(db,env,url,section){
       terms:novel?await db.all('SELECT * FROM glossary WHERE novel_id=? ORDER BY locked DESC,original LIMIT 51 OFFSET ?',novel.id,offset):[]};
   }
   if(section==='settings'){
-    const config=await settings(db);
+    const config=await settings(db,env);
     const choices=providers(env);
     const options=await Promise.all(Object.keys(choices).map(async name=>({
       name,available:Boolean(await translationConnection(db,env,{provider:name,model:name===config.provider?config.model:''}))
